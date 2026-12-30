@@ -40,7 +40,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OU
 IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-Prompt attention kernel for gfx803 (inside runtime/bin/strata)
+Prompt attention kernel for gfx803 (attn803.hpp, inside runtime/bin/strata)
    Copyright (c) 2026 Max-Korinek (https://github.com/Max-Korinek), MIT License
    https://github.com/vramcalculator/strata-gfx803/issues/2
 
@@ -54,3 +54,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+Additional Polaris (gfx803) prefill and decode kernels (inside runtime/bin/strata)
+   Copyright (c) 2026 Max-Korinek (https://github.com/Max-Korinek)
+   Files: gemm803.hpp, dense803.hpp, gdnrec803.hpp, upmix803.hpp, scores803.hpp,
+          up803.hpp, exp803.hpp, hc803.hpp, mmvq803.hpp
+   Source: https://github.com/vramcalculator/strata-gfx803/issues/5
+   Shared by the author with explicit permission ("Feel free to use, change or ignore any of it").

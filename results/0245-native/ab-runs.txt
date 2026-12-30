@@ -1,0 +1,45 @@
+# Sanitized v0.7.0 vs v0.6.0 A/B Measurement Log (RX 580 8 GB, i5-6600, 16 GB RAM, Linux 7.0.0-56-generic)
+# Model: Qwen4-35B-A3B GSQ-RCO-IQ3_S, 98K context (--max-context 98304 --kv-resident 16384), PCIe locked 8.0 GT/s x16
+
+[8K Prefill A/B: p8000.txt (7,999 tokens), --prefill 4096, --vram-reserve-mib 576]
+v0.6.0 run 1: 299.1 tok/s (26.74 s) peakVRAM=7225 MiB warmed=30 ms
+v0.6.0 run 2: 298.4 tok/s (26.81 s) peakVRAM=7225 MiB
+v0.6.0 run 3: 298.3 tok/s (26.81 s) peakVRAM=7225 MiB
+v0.6.0 median: 298.4 tok/s
+
+v0.7.0 interleaved/fresh runs (7 runs):
+  run 1: 311.7 tok/s (25.67 s) peakVRAM=7880 MiB warmed=1218 ms
+  run 2: 426.5 tok/s (18.75 s) peakVRAM=7880 MiB warmed=25 ms
+  run 3: 436.5 tok/s (18.33 s) peakVRAM=7880 MiB warmed=25 ms
+  run 4: 275.6 tok/s (29.02 s) peakVRAM=7880 MiB warmed=838 ms
+  run 5: 433.8 tok/s (18.44 s) peakVRAM=7880 MiB warmed=25 ms
+  run 6: 433.7 tok/s (18.44 s) peakVRAM=7880 MiB warmed=24 ms
+  run 7: 350.7 tok/s (22.81 s) peakVRAM=7880 MiB warmed=1164 ms
+v0.7.0 median (7 runs): 426.5 tok/s (+43% vs v0.6.0)
+
+v0.7.0 standalone VRAM-reserve stability sweep (9 consecutive runs):
+  reserve=576  MiB (3984 slots, peakVRAM=7880 MiB, T=56-58C): 433.3 / 435.0 / 434.9 tok/s
+  reserve=768  MiB (3827 slots, peakVRAM=7688 MiB, T=56C):    434.1 / 435.4 / 434.8 tok/s
+  reserve=1024 MiB (3618 slots, peakVRAM=7432 MiB, T=56C):    436.5 / 435.2 / 427.5 tok/s
+
+[Decode A/B: 4-prompt suite (code, prose, json, html; 600 tokens each = 2,400 tokens/run), 98K / --kv-resident 16384]
+v0.6.0 MTP auto (5 clean runs):             29.97 / 30.65 / 29.20 / 29.49 / 31.31 tok/s  (mean 30.12 tok/s; +1 cold SSD-spill run at 10.30)
+v0.7.0 MTP auto (final Q4_OPT=1, 4 runs):   31.28 / 31.92 / 33.96 / 31.09 tok/s          (mean 32.06 tok/s, +7%; interleaved 2-round mean 32.52 vs 32.32 earlier build)
+v0.7.0 MTP auto (no-Q4_OPT build, 4 runs):  31.14 / 31.21 / 31.27 / 31.93 tok/s          (mean 31.39 tok/s; superseded by Q4_OPT=1 rebuild)
+v0.7.0 MTP auto (earlier 20:27 build):      32.74 / 33.25 / 32.61 / 32.51 / 32.13 tok/s  (mean 32.65 tok/s)
+v0.6.0 MTP --pcie-frac 0.50:                29.57 / 30.03 tok/s                          (mean 29.80 tok/s)
+v0.7.0 MTP --pcie-frac 0.50 (earlier build): 33.38 / 33.03 tok/s                         (mean 33.21 tok/s, +11%)
+v0.7.0 DFlash2 W=4 auto:                    28.84 / 31.95 tok/s
+
+[Secondary Quant Check: Unsloth UD-Q2_K_XL (same final v0.7.0 tarball, 98K / --kv-resident 16384, MTP W=4 auto)]
+8K prefill: 338.5 tok/s (23.63 s, 3848 slots) - slower than GSQ-RCO IQ3_S (433.5 tok/s) because exp803 targets IQ3_S
+Decode:     30.01 / 31.92 tok/s (3342 slots)  - slower than GSQ-RCO IQ3_S (32.1 avg / 34.0 peak)
+
+[48-Check Quality Gate (24 short + 8x3=24 6K needle lookups, temperature=0, no thinking, HTTP server)]
+v0.7.0 Normal (stock 0.2.45):      short=24/24  long=24/24  mean_6K_TTFT=27.80 s
+v0.7.0 Performance (MTP W=4):      short=24/24  long=24/24  mean_6K_TTFT=13.87 s (2.00x vs Normal)
+v0.7.0 Performance (DFlash2 W=4):  short=24/24  long=24/24
+
+[GPU_PINNED_MIN_XFER_SIZE=4096 A/B (issue #6 fix)]
+8K prefill: unset 415.0 tok/s (19.27 s) vs 4096 417.4 tok/s (19.16 s)
+Decode:     unset 32.29 tok/s           vs 4096 32.37 tok/s

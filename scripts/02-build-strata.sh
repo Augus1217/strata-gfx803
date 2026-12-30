@@ -4,7 +4,7 @@
 # IMAGE, CONTAINER (default strata803), DOCKER (default docker), JOBS (default 3).
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-STRATA_TAG=${STRATA_TAG:-v0.2.37}
+STRATA_TAG=${STRATA_TAG:-v0.2.45}
 DOCKER=${DOCKER:-docker}
 CONTAINER=${CONTAINER:-strata803}
 JOBS=${JOBS:-3}
@@ -20,20 +20,25 @@ cd "$WORK"
 [ -d strata ] || git clone --depth 1 --branch "$STRATA_TAG" https://github.com/Niko1221/Strata.git strata
 cd strata
 case "$STRATA_TAG" in
-  v0.2.30|v0.2.31) PATCH="$REPO/patches/strata-v0.2.30-gfx803.patch" ;;
-  v0.2.32) PATCH="$REPO/patches/strata-v0.2.32-gfx803.patch" ;;
-  v0.2.35|v0.2.36) PATCH="$REPO/patches/strata-v0.2.35-gfx803.patch" ;;
-  *) PATCH="$REPO/patches/strata-v0.2.37-gfx803.patch" ;;
+  v0.2.30|v0.2.31) PATCH="$REPO/patches/strata-v0.2.30-gfx803.patch"; KPATCH="" ;;
+  v0.2.32) PATCH="$REPO/patches/strata-v0.2.32-gfx803.patch"; KPATCH="" ;;
+  v0.2.35|v0.2.36) PATCH="$REPO/patches/strata-v0.2.35-gfx803.patch"; KPATCH="" ;;
+  v0.2.37) PATCH="$REPO/patches/strata-v0.2.37-gfx803.patch"; KPATCH="" ;;
+  v0.2.42) PATCH="$REPO/patches/strata-v0.2.42-gfx803.patch"; KPATCH="$REPO/patches/strata-v0.2.42-gfx803-kernels.patch" ;;
+  *) PATCH="$REPO/patches/strata-v0.2.45-gfx803.patch"; KPATCH="$REPO/patches/strata-v0.2.45-gfx803-kernels.patch" ;;
 esac
-# Apply the combined gfx803 + HostGraphLaunch (#8332) + usage() patch.
-if git apply --check "$PATCH" 2>/dev/null; then
-  git apply "$PATCH"
-elif git apply --reverse --check "$PATCH" 2>/dev/null; then
-  echo "patch already applied"
-else
-  echo "the patch $PATCH does not apply to this Strata tree ($STRATA_TAG)" >&2
-  exit 1
-fi
+# Apply the gfx803 compatibility patch (and Polaris kernels patch on v0.2.42+).
+for P in "$PATCH" "$KPATCH"; do
+  [ -n "$P" ] || continue
+  if git apply --check "$P" 2>/dev/null; then
+    git apply "$P"
+  elif git apply --reverse --check "$P" 2>/dev/null; then
+    echo "patch already applied: $P"
+  else
+    echo "the patch $P does not apply to this Strata tree ($STRATA_TAG)" >&2
+    exit 1
+  fi
+done
 
 V=$(getent group video | cut -d: -f3)
 R=$(getent group render | cut -d: -f3)
@@ -46,7 +51,8 @@ $DOCKER exec "$CONTAINER" sh -eu -c \
 $DOCKER exec "$CONTAINER" sh -eu -c '
   cd /w/strata
   cmake -S engine -B build-803-q4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DSTRATA_HIP_GFX906=ON -DCMAKE_HIP_ARCHITECTURES=gfx803 -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF \
+    -DSTRATA_ENABLE_CUDA=ON -DSTRATA_HIP_GFX906=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_HIP_ARCHITECTURES=gfx803 \
+    -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF \
     -DSTRATA_GEOMETRY=q4_lite -DSTRATA_BUILD_INKLING=OFF -DSTRATA_BUILD_INKLING2=OFF \
     -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++
   ninja -C build-803-q4 -j "$1" strata
