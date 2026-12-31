@@ -7,6 +7,7 @@ Everything was measured on one RX 580 8 GB with an i5-6600.
 
 1. The port uses Strata's gfx906 compatibility path (`-DSTRATA_HIP_GFX906=ON`) with `-DCMAKE_HIP_ARCHITECTURES=gfx803`.
 2. A base patch makes it compile and run: `patches/strata-v0.2.47-gfx803.patch`. It also holds the calls into the kernels.
+   `patches/strata-v0.2.47-gfx803-patch1.patch` goes on top of it (patch 1 for v0.7.1).
 3. The kernels are separate files: `patches/strata-v0.2.47-gfx803-kernels.patch` and `patches/kq803.cl`. Each one has its own switch.
 4. The interface changes are in `patches/strata-v0.2.47-gfx803-ui.patch`.
 5. The stock ROCm runtime refuses these cards. The package ships ROCm 10.1 with the patches from [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803) and a

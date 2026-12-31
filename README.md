@@ -57,6 +57,24 @@ The interface opens at `http://127.0.0.1:8791/`. The Performance / Normal toggle
 
 To use it from another device on your network: `STRATA_BIND=0.0.0.0 STRATA_NO_BROWSER=1 ./start-strata-ui.sh`, then open `http://<pc-ip>:8791/`.
 
+### Patch 1 for `v0.7.1` (one small file)
+
+Already have `v0.7.1`? This 280 KB script updates it in place. Models and settings stay as they are.
+
+- **Long prompts no longer crash with a very small `--vram-reserve-mib`** ([#9](https://github.com/vramcalculator/strata-gfx803/issues/9), reported by [@enginmanap](https://github.com/enginmanap)). A buffer for the first long prompt was made after the expert cache had filled the card. It is made while the model loads now.
+- **A slow PCIe link is reported.** The start script tells you when the link is not locked, and the engine log warns when it measures less than 4 GB/s.
+
+In the folder that holds `strata-v0.2.47-gfx803`:
+
+```sh
+curl -LO https://github.com/vramcalculator/strata-gfx803/releases/download/v0.7.1/strata-gfx803-v0.7.1-patch1.sh
+bash strata-gfx803-v0.7.1-patch1.sh
+```
+
+Then stop Strata and start it again. To go back: `bash strata-gfx803-v0.7.1-patch1.sh --undo`. New downloads of `v0.7.1` need it too. Source: `patches/strata-v0.2.47-gfx803-patch1.patch`.
+
+Without the patch, use `--vram-reserve-mib 256` or more.
+
 ### Previous release: `v0.7.0`, Strata `v0.2.45`, 427 tok/s prefill, 32.1 tok/s decode, and DFlash2
 
 Rebased onto **Strata `v0.2.45`** (`engine 0.1.97`), integrating Polaris prefill and decode kernels ported from [`@Max-Korinek`'s work in `#5`](https://github.com/vramcalculator/strata-gfx803/issues/5) (`gemm803`, `dense803`, `gdnrec803`, `upmix803`, `scores803`, `up803`, `exp803`, `hc803`, `mmvq803`), verified upstream Strata GPU fusions, Polaris `Q4_0 DFlash2` support, and the Linux `7.0.x` KFD hang fix from [`#6`](https://github.com/vramcalculator/strata-gfx803/issues/6) (thanks to `@John-Dekka` and `@dperez-mulet`).
@@ -220,7 +238,7 @@ On systems with 32 GB+ RAM (headless RX 580 8 GB, ~22 GB RAM used at 512K), `@la
 ]
 ```
 
-Notes: bump `--prefill` to `4096` to keep prefill throughput up at long context, and keep `--vram-reserve-mib 0` for headless cards only (use `576` if a desktop compositor shares the GPU).
+Notes: bump `--prefill` to `4096` to keep prefill throughput up at long context, and keep `--vram-reserve-mib 0` for headless cards only (use `576` if a desktop compositor shares the GPU). On `v0.7.1`, a reserve of `0` needs [patch 1](#patch-1-for-v071-one-small-file); without it, use `256`.
 
 - **Note on upstream Strata `v0.2.38`:** `v0.2.38` made zero changes to Qwen 4, Qwen 3.6, Inkling, Flash-Next, or Vision (it only added `strata-glimmer` for dense 30B Muse-Glimmer 1.5, which is Wave32-only and spills ~45 to 50% of its dense FFN to CPU on 8 GB VRAM). Release `v0.5.0` is already current on every engine Polaris `gfx803` can run.
 

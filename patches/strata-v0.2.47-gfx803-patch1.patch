@@ -1,0 +1,38 @@
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -3560,6 +3560,19 @@
+         (void) cudaGetLastError();
+     }
+ #endif
++#if defined(STRATA_HIP_GFX906)
++    // gfx803 (discrete): the same two first-prompt buffers, made at load, so the auto-sized expert cache leaves room for them. Made at the
++    // first long prompt they failed with a small --vram-reserve-mib and the engine restarted (strata-gfx803 issue 9). A failure here is not
++    // an error: the prompt path tries as before.
++    if (T > 0 && strata::kernels::native_expert_i8_by_default()) {
++        if (m.fr_xq == nullptr) {
++            if (cudaMalloc(&m.fr_xq, T * (size_t) (N / 32) * 36) == cudaSuccess) m.fr_xq_rows = (int64_t) T;
++            else m.fr_xq = nullptr;
++        }
++        if (m.i8_rec == nullptr && cudaMalloc((void**) &m.i8_rec, strata::prefill::i8grp::kRecBytes) != cudaSuccess) m.i8_rec = nullptr;
++        (void) cudaGetLastError();
++    }
++#endif
+ #endif
+     pf_mark("init: host buffers, PLE rows, identity table", tr_last);
+ #ifdef STRATA_Q4_LITE
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -7572,6 +7572,13 @@
+             o.pcie_frac = base;
+             std::fprintf(stderr, "strata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
+         }
++#if defined(STRATA_HIP_GFX906)
++        // gfx803: these cards can stay at PCIe Gen1 for a whole run (Gen3 x16 probes at 5 to 6 GB/s, Gen1 at 1.7 to 3.5)
++        if (bw > 0.0 && bw < 4.0)
++            std::fprintf(stderr, "strata generate: WARNING: slow PCIe link (%.1f GB/s): prompts and answers will be slower. RX 400 / RX 500 cards can "
++                                 "stay at Gen1: run \"sudo ./pcie-link-lock.sh on\" from the Strata folder, then load the model again. "
++                                 "A slot with fewer lanes (x4, x8) is slow too.\n", bw);
++#endif
+         const char* dh_env = ::strata::program::RuntimeConfig::value("STRATA_VERIFY_DEVICE_HITS");
+         if (user_device_hits_env && dh_env != nullptr && std::atoi(dh_env) != 0 && !pf_old && native_pack &&
+             o.layer_split.empty() && o.batch <= 0 && o.peer_device < 0) {
