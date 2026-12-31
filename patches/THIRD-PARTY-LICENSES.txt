@@ -59,6 +59,9 @@ IN THE SOFTWARE.
 Additional Polaris (gfx803) prefill and decode kernels (inside runtime/bin/strata)
    Copyright (c) 2026 Max-Korinek (https://github.com/Max-Korinek)
    Files: gemm803.hpp, dense803.hpp, gdnrec803.hpp, upmix803.hpp, scores803.hpp,
-          up803.hpp, exp803.hpp, hc803.hpp, mmvq803.hpp
+          up803.hpp, exp803.hpp, hc803.hpp (changed by us), mmvq803.hpp, prod803.hpp,
+          attn803v2.hpp, q5_803.hpp, q8_803.hpp, gfx803_cl.hpp (changed by us), and kq803.cl
+          (runtime/kq803.cl and runtime/kq803.co in the release)
    Source: https://github.com/vramcalculator/strata-gfx803/issues/5
    Shared by the author with explicit permission ("Feel free to use, change or ignore any of it").
+   The author's package of 30 December 2026 carries Strata's MIT License (Copyright (c) 2026 Niko1221 and the Strata contributors, same terms as above).

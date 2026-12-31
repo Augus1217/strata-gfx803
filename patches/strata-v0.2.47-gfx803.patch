@@ -1,0 +1,910 @@
+diff --git a/engine/cmake/strata_gpu_engine.cmake b/engine/cmake/strata_gpu_engine.cmake
+index e47c6f4..0d9000d 100644
+--- a/engine/cmake/strata_gpu_engine.cmake
++++ b/engine/cmake/strata_gpu_engine.cmake
+@@ -540,6 +540,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+   # against llama.cpp on the SAME ids and a tokenizer on one side of that comparison is a second variable.
+   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
+   add_library(strata_prefill STATIC src/prefill/gemm.cu src/prefill/kernels.cu src/prefill/prefill.cpp)
++  if(STRATA_HIP_GFX906)
++    target_sources(strata_prefill PRIVATE src/prefill/polaris/polaris_gemm.cu)   # gfx803: its own FP16 / BF16 GEMM kernels
++  endif()
+   if(STRATA_ENABLE_HIP)
+     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
+     target_sources(strata_prefill PRIVATE src/prefill/wmma_gemm.cu)
+@@ -659,7 +662,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+   # strata-q36 wraps on its own.  Not on gfx906 (#3172, #3271): it calls cuBLAS entry points the wave64 compat layer does
+   # not map (cublasSgemm, cublasGemmStridedBatchedEx) and its kernels assume 32-lane warps; main() guards every use with
+   # STRATA_HAVE_QWEN35, so a gfx906 build links and runs the Qwen3.8 family, and `strata --families` says so
+-  if(NOT STRATA_HIP_GFX906)
++  if(TRUE) # gfx803 port: cublasGemmStridedBatchedEx mapped + strata_hip.h wave64 logical-warp shuffles
+   add_library(strata_qwen35 STATIC src/qwen35/q36_engine.cu)
+   target_include_directories(strata_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
+   target_link_libraries(strata_qwen35 PRIVATE strata_prefill strata_kernels strata_warnings ${_strata_gpu_runtime_target})
+@@ -1068,6 +1071,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+   endif()
+   # native_expert_i8 (our own int8 dot-product tile kernels, research, off by default) against native_expert_grouped (GPU, synthetic, no model)
+   add_executable(native_i8_parity src/kernels/native_i8_parity.cpp)
++  if(STRATA_HIP_GFX906)
++    add_executable(polaris_attn_check src/kernels/polaris_attn_check.cpp)
++    target_include_directories(polaris_attn_check PRIVATE ${_strata_gpu_include_directories})
++    target_link_libraries(polaris_attn_check PRIVATE strata_kernels ${_strata_gpu_runtime_target})
++    add_executable(polaris_i8_check src/kernels/polaris_i8_check.cpp)
++    target_include_directories(polaris_i8_check PRIVATE ${_strata_gpu_include_directories})
++    target_link_libraries(polaris_i8_check PRIVATE strata_kernels ${_strata_gpu_runtime_target})
++  endif()
+   target_include_directories(native_i8_parity PRIVATE ${_strata_gpu_include_directories})
+   target_link_libraries(native_i8_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+   add_test(NAME native_i8_parity COMMAND native_i8_parity)
+diff --git a/engine/include/strata/core/pinned.hpp b/engine/include/strata/core/pinned.hpp
+index 6422dad..e178f6a 100644
+--- a/engine/include/strata/core/pinned.hpp
++++ b/engine/include/strata/core/pinned.hpp
+@@ -90,6 +90,7 @@ struct PinnedArena {
+     PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uint64_t, uint64_t>>& ranges,
+                 uint64_t max_pinned_bytes = 0, const std::string& shared_file = {}, uint64_t shared_pack_hash = 0);
+     bool by_need = false;
++    bool hostalloc_arena = false;   // gfx803: the arena is hipHostMalloc memory (STRATA_ARENA_HOSTMALLOC=1), freed with cudaFreeHost
+     std::vector<std::pair<uint64_t, uint64_t>> pin_ranges;    ///< registered (offset, length), sorted by offset, page-rounded
+     std::vector<std::pair<uint64_t, uint64_t>> locked_ranges; ///< the holes locked resident (offset, length)
+     /// #285: reserve only; the caller registers the slices with register_slices(), on a thread, while its readers
+diff --git a/engine/include/strata/platform/hip_compat/cublas_v2.h b/engine/include/strata/platform/hip_compat/cublas_v2.h
+index 59b25b3..a55d36e 100644
+--- a/engine/include/strata/platform/hip_compat/cublas_v2.h
++++ b/engine/include/strata/platform/hip_compat/cublas_v2.h
+@@ -14,6 +14,7 @@
+ #define cublasSetStream hipblasSetStream
+ #define cublasSgemm hipblasSgemm
+ #define cublasGemmEx hipblasGemmEx
++#define cublasGemmStridedBatchedEx hipblasGemmStridedBatchedEx
+ #define CUBLAS_OP_N HIPBLAS_OP_N
+ #define CUBLAS_OP_T HIPBLAS_OP_T
+ #define CUBLAS_GEMM_DEFAULT HIPBLAS_GEMM_DEFAULT
+diff --git a/engine/include/strata/platform/hip_compat/strata_hip.h b/engine/include/strata/platform/hip_compat/strata_hip.h
+index 581cd37..c051c2a 100644
+--- a/engine/include/strata/platform/hip_compat/strata_hip.h
++++ b/engine/include/strata/platform/hip_compat/strata_hip.h
+@@ -131,6 +131,8 @@ inline hipError_t strata_device_get_attribute(int* v, hipDeviceAttribute_t a, in
+ #define cudaMemcpy2DAsync hipMemcpy2DAsync
+ #define cudaMemset hipMemset
+ #define cudaMemsetAsync hipMemsetAsync
++#define cudaMemset2DAsync hipMemset2DAsync
++#define cudaOccupancyMaxActiveBlocksPerMultiprocessor hipOccupancyMaxActiveBlocksPerMultiprocessor
+ // Mapped host memory is how the GPU and the CPU talk inside a running graph (the doorbells, the CPU experts'
+ // results, the verify flags): a kernel spins on a word the CPU writes, and the CPU on a word the kernel writes.
+ // On AMD that needs FINE-GRAINED (coherent) memory - coarse-grained host memory may sit in the GPU's L2 for the
+@@ -201,6 +203,8 @@ inline hipError_t cudaFuncSetAttribute(Kernel kernel, hipFuncAttribute attribute
+ 
+ // CUDA 12 has a 3-argument cudaGraphInstantiate(exec, graph, flags) and the older 5-argument one; HIP spells
+ // the first hipGraphInstantiateWithFlags.  Both are used in the tree.
++#ifndef STRATA_HIP_GRAPH_INSTANTIATE_DEFINED
++#define STRATA_HIP_GRAPH_INSTANTIATE_DEFINED 1
+ inline hipError_t cudaGraphInstantiate(hipGraphExec_t* exec, hipGraph_t graph, unsigned long long flags) {
+     return hipGraphInstantiateWithFlags(exec, graph, flags);
+ }
+@@ -208,6 +212,7 @@ inline hipError_t cudaGraphInstantiate(hipGraphExec_t* exec, hipGraph_t graph, h
+                                        char* log, size_t log_size) {
+     return hipGraphInstantiate(exec, graph, err_node, log, log_size);
+ }
++#endif
+ // cudaInitDevice(dev, deviceFlags, flags): initialise a device and its scheduling flags WITHOUT making it the
+ // current device (CUDA's contract; the layer split relies on it - a changed current device put GPU 0's expert
+ // cache on GPU 1).
+diff --git a/engine/src/core/dflash2.cpp b/engine/src/core/dflash2.cpp
+index a25e9d8..fd49dfe 100644
+--- a/engine/src/core/dflash2.cpp
++++ b/engine/src/core/dflash2.cpp
+@@ -1075,7 +1075,7 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
+         if (kernels::native_q6_k_pack(dhead_, (int) N_, (int) n_dvocab_, "dflash2 draft head"))
+             vram_ += kernels::native_q6_k_packed_bytes((int) N_, (int) n_dvocab_);
+     }
+-#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+     // Dynamic Draft-Vocab Shortlist (base frequency vocab + 1,024 live prompt/output tokens) + fused INT8 MMA top-16 head.
+     // Opt-in via STRATA_DF2_SHORTLIST=1 (default OFF on Blackwell where full draft_vocab.bin preserves peak acceptance).
+     static const bool shortlist_on = [] {
+@@ -1360,7 +1360,7 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope)
+         }
+         if (!skip_part("head")) {
+             bool fused_short_done = false;
+-#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+             if (short_i8_ != nullptr && short_scratch_ != nullptr && short_base_ > 0 && !tree_mode_) {
+                 const int max_r = short_base_ + (short_live_on_ ? kShortlistLiveMax : 0);
+                 fused_short_done = kernels::df2_head_i8_mma_topk(
+@@ -2118,7 +2118,7 @@ void Dflash2Drafter::shortlist_reset_live() {
+ }
+ 
+ void Dflash2Drafter::shortlist_observe_tokens(const int32_t* toks, int64_t n) {
+-#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+     if (!short_live_on_ || short_i8_ == nullptr || full_head_w_ == nullptr || toks == nullptr || n <= 0) return;
+     if (short_live_ >= kShortlistLiveMax) return;
+     std::vector<int32_t> add;
+diff --git a/engine/src/core/expert_source.cpp b/engine/src/core/expert_source.cpp
+index f6d7779..7c111fa 100644
+--- a/engine/src/core/expert_source.cpp
++++ b/engine/src/core/expert_source.cpp
+@@ -4742,10 +4742,18 @@ bool FileExpertSource::pin_cache_complement(
+             std::fprintf(stderr, "FileExpertSource: WARNING: NUMA placement FAILED: the complement is not page-locked, "
+                                  "nothing placed\n");
+         }
++#endif
++#if defined(__linux__)
++        if (pin && strata::core::page_cache_drop::enabled()) drop_file_cache();   // gfx803 (generate.cpp): also with STRATA_PIN_GUARD=0
+ #endif
+         uint64_t ttm_pin_cap = 0;   // >0 on Linux HIP when AMDGPU ttm.pages_limit net of pinned host KV caps pinning (#11266)
+ #if defined(__linux__) && (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906))
+-        if (pin) {
++        // STRATA_PIN_GUARD=0 page-locks in one go as before, this cap included: a gfx803 host pins well past ttm.pages_limit,
++        // and there a part-registered complement's device alias is no host address, so the prompt path's copies from it crash
++        const char* const pin_guard_env = std::getenv("STRATA_PIN_GUARD");
++        const char* const ttm_cap_env = std::getenv("STRATA_TTM_PIN_CAP");   // 0: no cap (the gfx803 default, generate.cpp)
++        if (pin && !(pin_guard_env != nullptr && std::atoi(pin_guard_env) == 0) &&
++            !(ttm_cap_env != nullptr && std::atoi(ttm_cap_env) == 0)) {
+             const uint64_t ttm_pages = strata::core::hip_linux_read_ttm_pages_limit();
+             if (ttm_pages > 0) {
+                 const uint64_t kv_pinned = strata::core::hip_ttm_kv_pinned_bytes().load(std::memory_order_relaxed);
+@@ -5160,6 +5168,11 @@ bool FileExpertSource::pin_cache_complement(
+             // are not locked does exactly that; the same call runs once after the copy below).  No data changes.
+             if (done % 4 == 0 && direct_.empty() && maps_.empty() && !unmapped_) (void) VirtualUnlock((LPVOID) base_, (SIZE_T) mapped_bytes_);
+             if (done % 4 == 0 && direct_.empty()) for (const Map& m : maps_) if (!m.closed) (void) VirtualUnlock((LPVOID) m.base, (SIZE_T) m.bytes);
++#endif
++#if defined(__linux__)
++            // gfx803 (generate.cpp): the GGUF read in place is a second copy of what is in the complement; with it cached a 16 GB PC has so
++            // little free memory that the kernel's reclaim / compaction holds the card's queues for 30-40 s right after the load
++            if (done % 4 == 0 && strata::core::page_cache_drop::enabled()) drop_file_cache();
+ #endif
+             if (done % 8 == 0 || done == n_layers_)
+                 std::fprintf(stderr, "FileExpertSource: copied cache complement through layer %lld/%lld (%.2f GiB, %.0f s)\n",
+@@ -5289,6 +5302,11 @@ bool FileExpertSource::pin_cache_complement(
+                     }
+                     if (failed.load()) break;
+                     const int64_t done = layers_done.fetch_add(1) + 1;
++#if defined(__linux__)
++                    // gfx803 (generate.cpp): the GGUF read in place is a second copy of what is in the complement; with it cached a 16 GB PC has so
++                    // little free memory that the kernel's reclaim / compaction holds the card's queues for 30-40 s right after the load
++                    if (done % 4 == 0 && strata::core::page_cache_drop::enabled()) drop_file_cache();
++#endif
+                     if (done % 8 == 0 || done == n_layers_)
+                         std::fprintf(stderr, "FileExpertSource: copied cache complement through layer %lld/%lld (%.2f GiB, %.0f s)\n",
+                                      (long long) done, (long long) n_layers_, (double) copied.load() / 1073741824.0,
+diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
+index 151aaee..a3d572a 100644
+--- a/engine/src/core/pinned.cu
++++ b/engine/src/core/pinned.cu
+@@ -1140,6 +1140,34 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
+             }
+         }
+     }
++#endif
++    bool hostalloc_refused = false;   // gfx803: STRATA_ARENA_HOSTMALLOC=1 asked for, the driver refused it
++#if defined(STRATA_HIP_GFX906)
++    // gfx803 (40-bit GPU VA): memory mapped by the process and then cudaHostRegister'ed gets a different GPU-side
++    // address, and the runtime crashes copying from it (by either address). Memory the runtime allocates itself sits
++    // low enough to share one address with the GPU and copies by DMA (5.5 GB/s measured in 1.25 MiB copies).
++    // Opt-in: STRATA_ARENA_HOSTMALLOC=1. If the driver refuses (its pinned limit per process is ~13.25 GiB on the
++    // tested RX 580), the arena falls back to an mmap arena that is NOT registered, as with STRATA_ARENA_PIN_GIB=none:
++    // registering it would crash on gfx8.
++    if (shared_file.empty()) {
++        const char* hm = std::getenv("STRATA_ARENA_HOSTMALLOC");
++        if (hm != nullptr && hm[0] == '1') {
++            void* hp = nullptr;
++            if (cudaHostAlloc(&hp, (size_t) bytes, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess && hp != nullptr) {
++                base = hp;
++                backing = PageBacking::NormalPages;
++                mapping_base = nullptr;
++                mapping_bytes = 0;
++                registered_bytes = bytes;
++                slice_bytes = 0;
++                hostalloc_arena = true;
++                note = "hipHostMalloc arena (STRATA_ARENA_HOSTMALLOC=1, gfx803 DMA path); " + note;
++                return;
++            }
++            (void) cudaGetLastError();
++            hostalloc_refused = true;   // reserve() below rewrites note: the reason is added in the no-register branch
++        }
++    }
+ #endif
+     base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes,
+                       /*numa_placeable=*/true);
+@@ -1163,7 +1191,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
+ #endif
+     // Register with CUDA BEFORE any page is touched: cudaHostRegister pins what is resident now, and a region
+     // that has already been faulted in page by page is far more expensive to register and may fail outright.
+-    if (base && arena_no_register()) {
++    if (base && (arena_no_register() || hostalloc_refused)) {
+         // 153-igpu (UMA mode): nothing is registered; the whole arena stays resident through the working-set lock instead
+         slice_bytes = 1;   // "sliced" with no slice registered: the destructor unlocks from offset registered_bytes (0)
+         const char* env = std::getenv("STRATA_ARENA_LOCK");
+@@ -1191,7 +1219,11 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
+             note = "arena lock disabled (STRATA_ARENA_LOCK=0); " + note;
+         }
+ #endif
+-        note = "NOT registered with the GPU driver (integrated GPU, UMA mode; STRATA_ARENA_PIN_GIB=0 registers it); " + note;
++        if (hostalloc_refused)
++            note = "hipHostMalloc arena refused (STRATA_ARENA_HOSTMALLOC=1, over the driver's pinned limit?): mmap arena, NOT "
++                   "registered with the GPU driver (gfx803); " + note;
++        else
++            note = "NOT registered with the GPU driver (integrated GPU, UMA mode; STRATA_ARENA_PIN_GIB=0 registers it); " + note;
+         return;
+     }
+     if (base) {
+@@ -1580,6 +1612,11 @@ PinnedArena::~PinnedArena() {
+         mapping_bytes = 0;
+         return;
+     }
++    if (base && hostalloc_arena) {
++        (void) cudaFreeHost(base);
++        base = nullptr;
++        return;
++    }
+     if (base && by_need) {
+         for (const auto& r : locked_ranges) strata::platform::unlock_resident((uint8_t*) base + r.first, r.second);
+         for (const auto& r : pin_ranges) pin_unregister((uint8_t*) base + r.first);
+diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
+index 162ede0..c1897e4 100644
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -192,7 +192,7 @@ bool batch_wide_commit_groups_enabled() {
+ #include <exception>
+ #include "strata/platform/cpu_relax.hpp"
+ 
+-#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL) && !defined(SYCL_LANGUAGE_VERSION)
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL) && !defined(SYCL_LANGUAGE_VERSION)
+ namespace strata::kernels {
+ bool qsa_gate_quantize_q8_1_fused(const float* a, const float* q, void* dst, int rows, int nh, int hd, void* stream);
+ }
+diff --git a/engine/src/inkling2/hip/ink_hip_common.hip.h b/engine/src/inkling2/hip/ink_hip_common.hip.h
+index 73f2060..e4fe0e5 100644
+--- a/engine/src/inkling2/hip/ink_hip_common.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_common.hip.h
+@@ -142,7 +142,14 @@ __device__ __forceinline__ uint32_t h2_mul(uint32_t a, uint32_t b) {
+ }
+ 
+ __device__ __forceinline__ float fdot2_f32(uint32_t a, uint32_t b, float c) {
++#if defined(__gfx803__)
++    const hv2 ha = __builtin_bit_cast(hv2, a);
++    const hv2 hb = __builtin_bit_cast(hv2, b);
++    return c + static_cast<float>(ha[0]) * static_cast<float>(hb[0]) +
++               static_cast<float>(ha[1]) * static_cast<float>(hb[1]);
++#else
+     return __builtin_amdgcn_fdot2(__builtin_bit_cast(hv2, a), __builtin_bit_cast(hv2, b), c, false);
++#endif
+ }
+ 
+ __device__ __forceinline__ int sdot4_i32(int a, int b, int c) {
+diff --git a/engine/src/kernels/cuda/dflash2.cu b/engine/src/kernels/cuda/dflash2.cu
+index 05a0dc7..19a5e84 100644
+--- a/engine/src/kernels/cuda/dflash2.cu
++++ b/engine/src/kernels/cuda/dflash2.cu
+@@ -1,4 +1,5 @@
+ // src/kernels/cuda/dflash2.cu - the small kernels of the DFlash2 drafter.  See include/strata/kernels/dflash2.hpp.
++#include "gfx803_cl.hpp"
+ #include "strata/kernels/dflash2.hpp"
+ #include "strata/kernels/dflash2_mask.hpp"
+ 
+@@ -3903,6 +3904,18 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
+             v4 = 26;
+         }
+ #endif
++#if defined(__HIP_PLATFORM_AMD__)
++        if (v4 == 17 && ncols >= 1 && ncols <= 8 && n_in % 512 == 0 && rows % 8 == 0 && (rows > 256 || n_in >= 2048)) {
++            const hipFunction_t f = strata_cl::kernels(st).g4[(ncols - 1) / 2];
++            if (f != nullptr) {
++                int r = rows, groups = n_in <= 2048 && rows > 72 * 32 ? 72 : (rows + 31) / 32;
++                void* a[7] = {(void*) &segs, (void*) &xqp, (void*) &xd, (void*) &n_in, (void*) &ncols, &r, &groups};
++                strata_cl::run(f, (unsigned) groups, 256, a, st);
++                check("gemm4_cl");
++                return;
++            }
++        }
++#endif
+ #define DF2_ROWS4_CASE(V, W, R, U) case V: launch_pdl(gemm4_rows_kernel<W, R, U>, dim3((rows / 8) * (8 / R) / W), dim3(W * 32), 0, st, segs, xqp, xd, n_in, ncols); break;
+ #if STRATA_DF2_G4X
+         // 50 = gemm4_lds_pf_kernel<8, 1, 4> on 120 blocks (n_in 2048 only), 51 = gemm4_lds_kernel<8, 2, 4> on 80 blocks;
+diff --git a/engine/src/kernels/cuda/fused_gr.cu b/engine/src/kernels/cuda/fused_gr.cu
+index f857391..a17e25e 100644
+--- a/engine/src/kernels/cuda/fused_gr.cu
++++ b/engine/src/kernels/cuda/fused_gr.cu
+@@ -9306,12 +9306,25 @@ static void gr_stamp_accum_down(unsigned long long* stamp_buf, int stamp_i0, uns
+ 
+ // One read of at most kFusedGrMaxT tokens: the kernels below are built for that many (the instantiations, the shared
+ // memory, the by-value launch argument), whatever the window is.
++#if defined(STRATA_HIP_GFX906)
++#include "hc803.hpp"
++void fused_gr_hc803_force(int on) { hc803::force = on; }
++#endif
+ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn_scratch, void* stream,
+                                       unsigned long long* stamp_buf, int stamp_i0) {
+     if (n_tok < 1 || n_tok > kFusedGrMaxT || xn_scratch == nullptr) {
+         std::fprintf(stderr, "fused_gr_read_multi: invalid arguments\n");
+         std::exit(1);
+     }
++#if defined(STRATA_HIP_GFX906)
++    {
++        bool img = false;
++        if (hc803::read(a, n_tok, xn_scratch, (cudaStream_t) stream, stamp_buf, stamp_i0, &img)) {
++            if (const cudaError_t e8 = cudaGetLastError(); e8 != cudaSuccess) { std::fprintf(stderr, "hc803: %s\n", cudaGetErrorString(e8)); std::exit(1); }
++            return img;
++        }
++    }
++#endif
+     GrMulti m;
+     for (int t = 0; t < n_tok; ++t) {
+         m.a[t] = a[t];
+diff --git a/engine/src/kernels/cuda/i8_expert.cuh b/engine/src/kernels/cuda/i8_expert.cuh
+index c188a96..4f2a91d 100644
+--- a/engine/src/kernels/cuda/i8_expert.cuh
++++ b/engine/src/kernels/cuda/i8_expert.cuh
+@@ -1274,6 +1274,9 @@ i8b_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __rest
+ #if !defined(__HIPCC__)
+ #include "i8h_volta.cuh"   // TUNE-0216: the Volta tensor-core form (tile code 5)
+ #endif
++#if defined(STRATA_HIP_GFX906)
++#include "i8_polaris.cuh"   // gfx803: two entries per 24-bit multiply-add (tile codes 2 to 4)
++#endif
+ 
+ // ---------------------------------------------------------------- host side
+ struct I8Args {
+@@ -1287,6 +1290,7 @@ struct I8Args {
+     int bisect;
+     bool n8 = false;     // tile codes 2-4: 8-entry slices with two weight rows per thread (see i8_kernel, NR)
+     bool gg = false;     // tile codes 2-4, a big-grid format (i8_gg_type): the grid read from global memory (see I8Smem, GG; Volta)
++    int64_t avg = 0;     // entries an expert (the gfx803 kernels' choice)
+ };
+ 
+ // what the last native_expert_i8 call asked its two launches for (the tile code, the dynamic shared memory in bytes passed as the launch's third argument, and
+@@ -1313,6 +1317,17 @@ void i8_launch_tm_g(const I8Args& a, cudaStream_t s) {
+     }
+ #endif
+     const dim3 grid((unsigned) a.tiles_ub, (unsigned) (GU ? a.L.n_ff / 32 : a.L.n_embd / 64));
++#if defined(STRATA_HIP_GFX906)
++    if constexpr (i8p_type(T) && !GG) {
++        if (a.bisect == 0 && a.avg >= 12 && i8p_on()) {   // (fewer entries an expert: half of each pair would be empty)
++            constexpr size_t ps = I8PSmem<T, TM>::bytes;
++            i8p_kernel<T, GU, TM><<<grid, I8_NT, ps, s>>>(a.grp_ptr, a.grp_start, a.n_groups, a.tile_off, GU ? a.ent_tok : a.ent_dst, GU ? a.x : a.hq,
++                                                          GU ? a.hq : nullptr, a.out, a.L);
++            i8_note_launch(GU, TM, ps);
++            return;
++        }
++    }
++#endif
+     if (a.n8) {   // 8-entry slices (i8_n8_takes)
+         if constexpr (GU)
+             i8_kernel<T, true, TM, true, GG><<<grid, I8_NT, smem, s>>>(a.grp_ptr, a.grp_start, a.n_groups, a.tile_off, a.ent_tok, a.x, a.hq, a.out, a.L, a.bisect);
+diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_kernels.cu
+index b20c57a..bf7a638 100644
+--- a/engine/src/kernels/cuda/iq_kernels.cu
++++ b/engine/src/kernels/cuda/iq_kernels.cu
+@@ -10433,6 +10433,54 @@ volatile uint32_t* native_expert_null_hits_mapped(int device) noexcept {
+ namespace {
+ bool g_grouped_v1 = env_on("STRATA_GROUPED_V1");
+ #include "i8_expert.cuh"   // OWN-I8: our own int8 dot-product kernels (native_expert_i8 below)
++#if defined(STRATA_HIP_GFX906)
++#define EXP803_GRID i8_grid_src<21>()
++#include "exp803.hpp"
++bool exp803_on() {
++    static const bool on = [] { const char* v = std::getenv("STRATA_GFX803_EXPERT"); const bool o = v != nullptr && v[0] == '1'; if (o) std::fprintf(stderr, "prefill experts: gfx803 paired-row kernels on (STRATA_GFX803_EXPERT=1)\n"); return o; }();
++    return on;
++}
++template <bool GU>
++void exp803_launch(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent, int64_t cap_groups, int64_t cap_entries,
++                   const void* A, void* hq, float* out, int32_t* tile_off, const NativeExpertLayout& L, cudaStream_t s) {
++    const bool wide = cap_entries >= (GU ? 40 : 80) * cap_groups;
++    const int be = wide ? 64 : 32;
++    i8_tiles_kernel<<<1, 256, 0, s>>>(grp_start, n_groups, be, tile_off);
++    const exp803::Args a{grp_ptr, grp_start, n_groups, tile_off, ent, (const exp803::XB*) A, (exp803::XB*) hq, out, (uint32_t) L.n_embd, (uint32_t) L.n_ff,
++                         (uint32_t) L.gu_row, (uint32_t) L.d_row, (uint32_t) L.up_off, (uint32_t) L.down_off};
++    const dim3 grid((unsigned) (cap_entries / be + cap_groups), (unsigned) (GU ? L.n_ff / 64 : L.n_embd / 128));
++    if (wide) exp803::kern<GU, 4><<<grid, 256, 0, s>>>(a, nullptr);
++    else exp803::kern_fit<GU, 32><<<grid, 256, 0, s>>>(a, nullptr);
++}
++#define EXPK803_GRID18 i8_grid_src<18>()
++#include "expk803.hpp"
++// Q4_K / Q5_K / Q6_K / IQ3_XXS / IQ4_XS experts; STRATA_GFX803_EXPERT_KQ=0 leaves them on the int8 tiles
++bool expk803_on() {
++    static const bool on = [] { const char* v = std::getenv("STRATA_GFX803_EXPERT_KQ"); return exp803_on() && !(v != nullptr && v[0] == '0'); }();
++    return on;
++}
++template <int TY, bool GU>
++void expk803_go(const expk803::Args& a, const dim3& g, bool wide, cudaStream_t s) {
++    if constexpr (expk803::wide_ok(TY, GU)) if (wide) { expk803::kern<TY, GU, 64><<<g, 256, 0, s>>>(a); return; }
++    expk803::kern<TY, GU, 32><<<g, 256, 0, s>>>(a);
++}
++template <bool GU>
++void expk803_launch(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent, int64_t cap_groups, int64_t cap_entries,
++                    const void* A, void* hq, float* out, int32_t* tile_off, const NativeExpertLayout& L, cudaStream_t s) {
++    const int ty = GU ? L.gu_type : L.d_type;
++    const bool wide = expk803::wide_ok(ty, GU) && cap_entries >= (GU ? 40 : 80) * cap_groups;
++    const int be = wide ? 64 : 32;
++    i8_tiles_kernel<<<1, 256, 0, s>>>(grp_start, n_groups, be, tile_off);
++    const expk803::Args a{grp_ptr, grp_start, n_groups, tile_off, ent, (const expk803::XB*) A, (expk803::XB*) hq, out, (uint32_t) L.n_embd, (uint32_t) L.n_ff,
++                          (uint32_t) L.gu_row, (uint32_t) L.d_row, (uint32_t) L.up_off, (uint32_t) L.down_off};
++    const dim3 grid((unsigned) (cap_entries / be + cap_groups), (unsigned) (GU ? L.n_ff / 64 : L.n_embd / 128));
++    if (ty == 12) expk803_go<12, GU>(a, grid, wide, s);
++    else if (ty == 13) expk803_go<13, GU>(a, grid, wide, s);
++    else if (ty == 23) expk803_go<23, GU>(a, grid, wide, s);
++    else if (ty == 18) expk803_go<18, GU>(a, grid, wide, s);
++    else expk803_go<14, GU>(a, grid, wide, s);
++}
++#endif
+ #include "moe_sh9_q4.cuh"   // w4-moe-shared-9th: 9th-route Q8_0 shared expert in q4_lite MoE
+ // OWN-I8: STRATA_EXPERT_I8, read once: 1 = on, 0 = off, -1 = not set (then the card class decides: i8_expert_rule.hpp)
+ std::atomic<bool> g_i8_mmq_free{false};   // set before main by a build without MMQ (native_expert_i8_set_mmq_free)
+@@ -10683,6 +10731,18 @@ void native_expert_i8(const NativeExpertLayout& L, const unsigned long long* grp
+     i8_tiles_kernel<<<1, 256, 0, s>>>(grp_start, n_groups, bm, tile_off);
+     I8Args a{grp_ptr, grp_start, n_groups, tile_off, ent_tok, ent_dst, (const block_q8_1*) x_q8_1, hq, out, L,
+              cap_entries / bm + cap_groups, i8_env_int("STRATA_I8_BISECT", 0), i8_n8_takes(i8_switch_parse(std::getenv("STRATA_I8_N8")), tm), gg};   // 8-entry slices: tile 2 by default, 2-4 with STRATA_I8_N8=1, none with 0
++    a.avg = avg;
++#if defined(STRATA_HIP_GFX906)
++    const bool x803 = exp803_on() && L.n_ff % 256 == 0, xk803 = expk803_on() && L.n_ff % 256 == 0;
++    static const bool xxs803 = [] { const char* v = std::getenv("STRATA_GFX803_EXPERT_XXS"); return !(v != nullptr && v[0] == '0'); }();   // =0: IQ3_XXS stays on the int8 tiles
++    const auto takes803 = [&](int t) { return xk803 && expk803::type_ok(t) && (t != 23 || avg >= 14) && (t != 18 || xxs803); };   // IQ4_XS: the int8 tiles are faster with fewer entries an expert
++    const bool gk803 = takes803(L.gu_type), dk803 = takes803(L.d_type);
++    if ((x803 && L.gu_type == 21) || gk803) {
++        if (gk803) expk803_launch<true>(grp_ptr, grp_start, n_groups, ent_tok, cap_groups, cap_entries, x_q8_1, hq, nullptr, tile_off, L, s);
++        else exp803_launch<true>(grp_ptr, grp_start, n_groups, ent_tok, cap_groups, cap_entries, x_q8_1, hq, nullptr, tile_off, L, s);
++        if (L.d_type != 21 && !dk803) i8_tiles_kernel<<<1, 256, 0, s>>>(grp_start, n_groups, bm, tile_off);
++    } else
++#endif
+     switch (L.gu_type) {
+         case 16: i8_launch<16, true>(tm, a, s); break;
+         case 17: i8_launch<17, true>(tm, a, s); break;
+@@ -10703,6 +10763,11 @@ void native_expert_i8(const NativeExpertLayout& L, const unsigned long long* grp
+         default: i8_launch<22, true>(tm, a, s); break;
+     }
+     check("native_expert_i8/gu");
++#if defined(STRATA_HIP_GFX906)
++    if (x803 && L.d_type == 21) exp803_launch<false>(grp_ptr, grp_start, n_groups, ent_dst, cap_groups, cap_entries, hq, nullptr, out, tile_off, L, s);
++    else if (dk803) expk803_launch<false>(grp_ptr, grp_start, n_groups, ent_dst, cap_groups, cap_entries, hq, nullptr, out, tile_off, L, s);
++    else
++#endif
+     if (L.d_type == 20) i8_launch<20, false>(tm, a, s);
+     else if (L.d_type == 6) i8_launch<6, false>(tm, a, s);
+     else if (L.d_type == 8) i8_launch<8, false>(tm, a, s);
+diff --git a/engine/src/kernels/cuda/native_mmvq.cu b/engine/src/kernels/cuda/native_mmvq.cu
+index 043670d..7da97e9 100644
+--- a/engine/src/kernels/cuda/native_mmvq.cu
++++ b/engine/src/kernels/cuda/native_mmvq.cu
+@@ -27,6 +27,8 @@
+ // SOFTWARE.
+ 
+ #include "strata/kernels/native_mmvq.hpp"
++#include "gfx803_cl.hpp"
++#include <type_traits>
+ #include "strata/kernels/qwen4_sm120_ops.hpp"
+ #ifdef STRATA_RTX30_CUDA
+ #include "strata/core/rtx30_q4.hpp"
+@@ -3765,6 +3767,17 @@ void wave_launch_n(const void* weights, const void* x_q8_1, float* y, int n_in,
+     // keep several rows' weight loads in flight; the q8_1 activation words are then read once per row (L1 hits).
+     // STRATA_MMVQ_WAVE_R=2 or 4 (default 1) applies where the row count pays (n_out >= 2560; the test
+     // hook STRATA_MMVQ_WAVE_R_MINOUT=<n>, default 2560, lets mmvq_multi_parity exercise the wide shapes too).
++    if constexpr (std::is_same_v<F, Q4KTraits> || std::is_same_v<F, Q5KTraits>) {
++        if constexpr (NCOLS <= 4) {
++            const hipFunction_t f = strata_cl::kernels(s).kq[std::is_same_v<F, Q5KTraits> ? 1 : 0][NCOLS - 1];
++            if (f != nullptr && n_in % 2048 == 0) {
++                const int per = NCOLS == 4 ? 12 : 16;   // 4 waves a group
++                void* a[5] = {&w, &x, &y, &n_in, &n_out};
++                strata_cl::run(f, unsigned((n_out + per - 1) / per), 256, a, s);
++                return;
++            }
++        }
++    }
+     static const int g_wave_r = [] {
+         const char* v = std::getenv("STRATA_MMVQ_WAVE_R");
+         const int r = v != nullptr ? std::atoi(v) : 1;
+@@ -6193,6 +6206,10 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
+ }
+ 
+ #include "q8_tc_exact.cuh"
++#if defined(STRATA_HIP_GFX906)
++#include "q8_803.hpp"   // Max-Korinek, strata-gfx803 issue 5 (30 December): Q8_0 matrix x 1..6 columns, STRATA_GFX803_Q8=1
++#include "q5_803.hpp"   // same source: Q5_K, STRATA_GFX803_Q5=1
++#endif
+ void native_q8_0_mmvq(const void* weights, const void* x_q8_1, float* y,
+                        int n_in, int n_out, int ncols, void* stream) {
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL) && !defined(SYCL_LANGUAGE_VERSION)
+@@ -6247,6 +6264,9 @@ void native_q8_0_mmvq(const void* weights, const void* x_q8_1, float* y,
+         return;
+     }
+     if (q8_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // STRATA_Q8_PACKED=1 tensors
++#if defined(STRATA_HIP_GFX906)
++    if (!native_q8_0_is_inplace(weights) && q8_803::launch(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
++#endif
+ #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+     if (ncols == 1 && n_in == 512 && n_out > 0 && (strata::core::r9700_q4_mmvq_lds() || strata::core::kqp_amd_dec() || strata::core::rdna23_active())) {
+         const auto* w = static_cast<const Q80Block*>(weights);
+@@ -6478,6 +6498,10 @@ static bool dense_i8_tc_q8_only_allow(int ggml_type, int n_out, int ncols) {
+     return ggml_type == 8 || (ggml_type == 14 && n_out >= 16384);
+ }
+ 
++#if defined(STRATA_HIP_GFX906)
++#include "mmvq803.hpp"
++void native_mmvq803_force(int on) { mmvq803::force = on; }
++#endif
+ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+                  int n_in, int n_out, int ncols, void* stream) {
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL) && !defined(SYCL_LANGUAGE_VERSION)
+@@ -6595,6 +6619,10 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float*
+         }
+         return;
+     }
++#if defined(STRATA_HIP_GFX906)
++    if (ggml_type == 13 && q5_803::launch(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
++    if (mmvq803::take(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
++#endif
+     strata::dispatch::kernel(strata::dispatch::kDense, 0, ggml_type, n_in, n_out, ncols);   // BW-MEASURE: the multi-column MMVQ kernels
+     switch (ggml_type) {
+     case 2: native_q4_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
+diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
+index 31aad50..2818ba4 100644
+--- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
++++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
+@@ -7993,6 +7993,33 @@ bool qsa_prompt_attn_batch_gated(const float* q, const QsaAttnPools& pools, cons
+     return false;
+ }
+ 
++#if defined(STRATA_HIP_GFX906)
++#include "attn803.hpp"
++#include "attn803v2.hpp"
++// STRATA_GFX803_ATTN=1 (off by default): the prompt attention over int8 KV on gfx8's own one-pass kernel (attn803.hpp) instead of the decode kernel
++static bool attn803_try(const float* q, const QsaAttnPools& p, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream) {
++    static const bool on = [] { const char* v = std::getenv("STRATA_GFX803_ATTN"); const bool o = v != nullptr && v[0] == '1'; if (o) std::fprintf(stderr, "prefill attention: gfx803 one-pass kernel on (STRATA_GFX803_ATTN=1)\n"); return o; }();
++    if (!on || n_q < 8 || n_q > 65535 || s.head_dim != attn803::HD || s.n_head != attn803::G * s.n_head_kv || cap <= 0 || ids == nullptr || steps == nullptr || p.page_table == nullptr ||
++        qsa_pools_fp8(p) || p.k_q == nullptr || p.v_q == nullptr || p.k_scale == nullptr || p.v_scale == nullptr || p.k_q4 != nullptr || p.v_q4 != nullptr) return false;
++    const attn803::Args a{q, p.k_q, p.v_q, p.k_scale, p.v_scale, p.page_table, ids, steps, attn, (int) s.n_head_kv, (int) s.page_size, (int) cap, (int) kStepCount, (int) kStepWidth, 1.0f / sqrtf((float) s.head_dim)};
++    // STRATA_GFX803_ATTN2=1 (off by default): Max-Korinek's second version (attn803v2.hpp); _W1 and _QL are its variants
++    static const auto sw = [](const char* n) { const char* v = std::getenv(n); return v != nullptr && v[0] == '1'; };
++    static const bool v2 = [] { const bool o = sw("STRATA_GFX803_ATTN2"); if (o) std::fprintf(stderr, "prefill attention: gfx803 v2 kernel on (STRATA_GFX803_ATTN2=1)\n"); return o; }();
++    static const bool w1 = sw("STRATA_GFX803_ATTN_W1"), ql = sw("STRATA_GFX803_ATTN_QL");
++    const dim3 g((unsigned) n_q, (unsigned) s.n_head_kv);
++    if (v2) {
++        static_assert(sizeof(attn803v2::Args) == sizeof(attn803::Args));
++        const attn803v2::Args b = __builtin_bit_cast(attn803v2::Args, a);
++        if (w1 && ql) attn803v2::kern<1, true><<<g, 256, 0, (cudaStream_t) stream>>>(b);
++        else if (w1) attn803v2::kern<1><<<g, 256, 0, (cudaStream_t) stream>>>(b);
++        else attn803v2::kern<2><<<g, 256, 0, (cudaStream_t) stream>>>(b);
++    } else attn803::kern<<<g, 256, 0, (cudaStream_t) stream>>>(a);
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) { std::fprintf(stderr, "attn803: %s\n", cudaGetErrorString(e)); return false; }
++    return true;
++}
++#endif
++
+ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
+                            int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream) {
+     if (n_q <= 0) return true;
+@@ -8002,7 +8029,7 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
+         // keeps the old kernel.
+         // #371: the compute capability with its minor - sm_70 (V100) has no m16n8k8 (the kernels trap below sm_75)
+ #if defined(STRATA_HIP_GFX906)
+-        return false;   // gfx906: the tensor-core and WMMA kernels are not for it; the FP32 kernel runs
++        return attn803_try(q, pools, ids, steps, cap, s, attn, n_q, stream);   // gfx803: STRATA_GFX803_ATTN=1; false = the FP32 kernel runs
+ #endif
+         static int cc[64] = {};
+         int dev = 0;
+diff --git a/engine/src/kernels/cuda/verify_kernels.cu b/engine/src/kernels/cuda/verify_kernels.cu
+index 55d886c..5df7b81 100644
+--- a/engine/src/kernels/cuda/verify_kernels.cu
++++ b/engine/src/kernels/cuda/verify_kernels.cu
+@@ -2,6 +2,7 @@
+ //
+ // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
+ // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
++#include "gfx803_cl.hpp"
+ #include "strata/kernels/verify_kernels.hpp"
+ #include "strata/kernels/gdn_pairing.hpp"
+ #include "strata/core/bw_dense_defaults.hpp"
+@@ -2343,6 +2344,13 @@ bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, con
+     cudaStream_t st = (cudaStream_t) stream;
+     gdn_conv_commit_layers_kernel<<<dim3((unsigned) ((conv_channels + 255) / 256), (unsigned) n_layers), 256, 0, st>>>(
+         state + conv_off, (long long) state_stride, qkv, (long long) qkv_stride, conv_channels, n_keep);
++#if defined(__HIP_PLATFORM_AMD__)
++    if (strata_cl::kernels(st).gdc != nullptr && h_v == 32) {
++        long long ss = state_stride, hs = h_stride, gs = gb_stride;
++        void* a[11] = {&state, &ss, (void*) &h, &hs, &conv_channels, (void*) &gate, (void*) &beta, &gs, &h_k, &h_v, (void*) &n_keep};
++        strata_cl::run(strata_cl::kernels(st).gdc, 64u * (unsigned) n_layers, 64, a, st);
++    } else
++#endif
+     gdn_step_commit_layers_kernel<<<dim3((unsigned) h_v, 4u, (unsigned) n_layers), dim3(32, RG), 0, st>>>(
+         state, (long long) state_stride, h, (long long) h_stride, conv_channels, gate, beta, (long long) gb_stride, h_k, h_v,
+         n_keep);
+diff --git a/engine/src/prefill/gemm.cu b/engine/src/prefill/gemm.cu
+index 71fad9d..bd1dd0a 100644
+--- a/engine/src/prefill/gemm.cu
++++ b/engine/src/prefill/gemm.cu
+@@ -1,4 +1,8 @@
+ // src/prefill/gemm.cu - see include/strata/prefill/gemm.hpp.
++#if defined(STRATA_HIP_GFX906)
++#include "polaris/gfx803_sgemm.h"
++#include "up803.hpp"
++#endif
+ #include "strata/prefill/gemm.hpp"
+ #if !defined(__HIPCC__)
+ #include "dense_dp4a.cuh"
+@@ -917,7 +921,7 @@ struct RocBlasState {
+ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
+     std::string path_own;
+     const char* path = std::getenv("STRATA_ROCBLAS_TUNING");
+-#if defined(STRATA_Q4_LITE)
++#if defined(STRATA_Q4_LITE) && defined(STRATA_HIPBLASLT_AVAILABLE)   // own_tuning_dir() exists only in builds with hipBLASLt; gfx803 has none
+     if (path && (std::strcmp(path, "0") == 0 || std::strcmp(path, "off") == 0)) return nullptr;
+     if (!path || !*path) {
+         // L8 (q4_lite): auto-discover packaged rocBLAS tuning tables in <engine_dir>/tuning/ with zero env vars.
+@@ -1612,6 +1616,67 @@ bool Gemm::bf16_hcd_exact(const uint16_t* X, int64_t ldx, const uint16_t* W, flo
+ #endif
+ }
+ 
++
++#if defined(STRATA_HIP_GFX906)
++#include "gemm803.hpp"
++#include "dense803.hpp"
++#include "upmix803.hpp"
++#include "prod803.hpp"
++#include "gdnrec803.hpp"
++#include "scores803.hpp"
++namespace {
++// STRATA_GFX803_GEMM (0 = rocBLAS, 1 = gemm803 v_mac_f32 tiles, 2 = hybrid gemm803/spy1134, 3 = always spy1134)
++int gemm803_mode() {
++    static const int m = [] { const char* v = std::getenv("STRATA_GFX803_GEMM"); const int o = v != nullptr ? std::atoi(v) : 0; if (o > 0) std::fprintf(stderr, "prefill gemm: gfx803 FP32 tiles on (STRATA_GFX803_GEMM=%d)\n", o); return o; }();
++    return m;
++}
++bool gemm803_prefers_spy(int64_t T, int64_t N, int64_t K, bool bf16) {
++    (void) bf16;
++    return !((K >= 8192 && N <= 256) || (T < 512 && N <= 512) || (T < 512 && K <= 256));
++}
++bool gemm803_try(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy, float beta, bool bf16, void* stream, int64_t ldx = 0) {
++    static const bool few = [] { const char* v = std::getenv("STRATA_GFX803_FEW"); return v != nullptr && v[0] == '1'; }();
++    if (few && bf16 && beta == 0.0f && dense803::launch_few(X, ldx ? ldx : K, W, Y, T, N, K, ldy, (hipStream_t) stream)) return true;
++    // STRATA_GFX803_PROD8=1 (off by default): the same with 8 x 8 products an item (prod803.hpp, Max-Korinek), from 1024 tokens and 512 outputs
++    static const bool prod8 = [] { const char* v = std::getenv("STRATA_GFX803_PROD8"); const bool o = v != nullptr && v[0] == '1'; if (o) std::fprintf(stderr, "prefill gemm: gfx803 8 x 8 products on (STRATA_GFX803_PROD8=1)\n"); return o; }();
++    if (prod8 && beta == 0.0f && N >= 512 && dense803::launch_prod8(X, ldx ? ldx : K, W, Y, T, N, K, ldy, bf16, (hipStream_t) stream)) return true;
++    static const bool prod = [] { const char* v = std::getenv("STRATA_GFX803_PROD"); return v != nullptr && v[0] == '1'; }();
++    if (prod && beta == 0.0f && K >= 1024 && dense803::launch_prod(X, ldx ? ldx : K, W, Y, T, N, K, ldy, bf16, (hipStream_t) stream)) return true;
++    const int mode = gemm803_mode();
++    if (mode <= 0) return false;
++    if (ldx != 0 && (mode < 2 || N < 32)) return false;
++    if (ldx != 0 || mode == 3 || (mode == 2 && gemm803_prefers_spy(T, N, K, bf16))) {
++        const auto run = [&](auto tag) { using E = decltype(tag);
++            return gfx803_gemm_strided_batched<E>((int) N, (int) T, (int) K, 1.0f, reinterpret_cast<const E*>(W), (int) K, 0, true,
++                                                  reinterpret_cast<const E*>(X), (int) (ldx ? ldx : K), 0, false, beta, Y, (int) ldy, 0, 1, (hipStream_t) stream); };
++        if ((bf16 ? run(__bf16{}) : run(_Float16{})) == hipSuccess) return true;
++        std::fprintf(stderr, "prefill gemm: gfx803 kernel failed (T=%lld N=%lld K=%lld)\n", (long long) T, (long long) N, (long long) K);
++        std::abort();
++    }
++    if (K < 64 || K % 16 != 0 || N < 32 || T < 8 || ((uintptr_t) X & 3u) != 0 || ((uintptr_t) W & 3u) != 0) return false;
++    return gemm803::launch<4, 4>(X, W, Y, T, N, K, ldy, beta, bf16, (hipStream_t) stream) == hipSuccess;
++}
++}  // namespace
++bool gdnrec803_run(float* state, const float* h, const float* gate, const float* beta, float* y, int64_t T, void* stream) {
++    if (T <= 0 || T > 65535 || ((uintptr_t) h & 15u) != 0) return false;
++    dense803::launch_gdnrec(state, h, gate, beta, y, T, (hipStream_t) stream);
++    return true;
++}
++bool downsilu803_try(const uint16_t* xn16, int64_t ldx, const uint16_t* wd, uint16_t* lo16, int64_t T, void* stream) {
++    static const bool on = [] { const char* v = std::getenv("STRATA_GFX803_DOWN"); return v != nullptr && v[0] == '1'; }();
++    return on && !prompt_f16() && dense803::launch_downsilu(xn16, ldx, wd, lo16, T, (hipStream_t) stream);
++}
++bool scores803_try(const float* pooled, const float* dead, const float* q, const int32_t* steps, int64_t nq, int64_t cap, int64_t reach, float* scores, void* stream) {
++    static const bool on = [] { const char* v = std::getenv("STRATA_GFX803_SCORES"); return v != nullptr && v[0] == '1'; }();
++    return on && dense803::launch_scores(pooled, dead, q, steps, nq, cap, reach, scores, (hipStream_t) stream);
++}
++bool upmix803_try(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream) {
++    static const bool on = [] { const char* v = std::getenv("STRATA_GFX803_UPMIX"); return v != nullptr && v[0] == '1'; }();
++    static const bool on88 = [] { const char* v = std::getenv("STRATA_GFX803_UPMIX88"); return v != nullptr && v[0] == '1'; }();
++    if (on && on88 && !prompt_f16() && dense803::launch_upmix88(lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T, (hipStream_t) stream)) return true;
++    return on && !prompt_f16() && dense803::launch_upmix(lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T, (hipStream_t) stream);
++}
++#endif
+ #if defined(__HIPCC__)
+ // ---- RDNA2 (gfx103x): the prompt path's GEMMs as FP32 SGEMMs ------------------------------------------------------
+ // The GEMMs here take 16-bit inputs (FP16 or BF16) and write FP32 (rocBLAS's "HS" / "BS" types).  The rocBLAS the engine
+@@ -1994,6 +2059,9 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
+ #if defined(__HIPCC__)
+     if (!x_f16 && N >= 8192 && strata::core::r9700_pf_sub("STRATA_R9700_Q4_PF_GEMM_BF16", true) &&
+         r9700_gemm::try_launch<true>(X, ldx ? ldx : K, W, Y, ldy, T, N, K, beta, stream_)) return;
++#endif
++#if defined(STRATA_HIP_GFX906)
++    if (alpha == 1.0f && gemm803_try(X, W, Y, T, N, K, ldy, beta, true, stream_, ldx)) return;
+ #endif
+     // Column-major view: Y^T[N, T] = W[N, K] (stored K x N col-major, transposed) . X^T[K, T].
+     ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
+@@ -2038,6 +2106,10 @@ void Gemm::f16_with_handle(void* h, const uint16_t* X, const uint16_t* W, float*
+                            int64_t T, int64_t N, int64_t K) {
+     if (T <= 0 || N <= 0 || !h) return;
+     const float alpha = 1.0f, beta = 0.0f;
++#if defined(STRATA_HIP_GFX906)
++    if (hipStream_t st = nullptr; gemm803_mode() >= 2 && hipblasGetStream((hipblasHandle_t) h, &st) == HIPBLAS_STATUS_SUCCESS &&
++        gemm803_try(X, W, Y, T, N, K, N, beta, false, st)) return;
++#endif
+     ck(cublasGemmEx((cublasHandle_t) h, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W, CUDA_R_16F,
+                     (int) K, X, CUDA_R_16F, (int) K, &beta, Y, CUDA_R_32F, (int) N, CUBLAS_COMPUTE_32F,
+                     CUBLAS_GEMM_DEFAULT),
+@@ -2186,6 +2258,9 @@ void Gemm::f16_impl(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, i
+         cudaGetLastError();   // no room for the copies: the FP16 call below
+     }
+ #endif
++#if defined(STRATA_HIP_GFX906)
++    if (alpha == 1.0f && gemm803_try(X, W, Y, T, N, K, ldy, beta, false, stream_)) return;
++#endif
+ #if defined(__HIPCC__)
+     if (rdna2_sgemm(X, W, Y, T, N, K, ldy, beta, false)) return;
+ #endif
+@@ -2368,6 +2443,16 @@ __global__ void f16_to_bf16_inplace_r9700_kernel(uint16_t* __restrict__ p, int64
+ 
+ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
+                   int64_t ldy, float beta, int64_t ldx, const uint16_t* X_bf16) {
++#if defined(STRATA_HIP_GFX906)
++    static const bool dense8 = [] { const char* v = std::getenv("STRATA_GFX803_DENSE8"); return v != nullptr && v[0] == '1'; }();
++    if (dense8 && beta == 0.0f && T >= 256) {
++        uint16_t* const s = side_scratch_ && side_cur_ ? side_scratch_ : scratch_;
++        if (dense803::launch(X, ldx > 0 ? ldx : K, ggml_type, W_blocks, Y, T, N, K, ldy > 0 ? ldy : N, s, (size_t) scratch_elems_ * 2, (hipStream_t) stream_)) {
++            if (side_scratch_) { (void) cudaEventRecord((cudaEvent_t) side_free_[side_cur_], (cudaStream_t) stream_); side_cur_ ^= 1; }
++            return;
++        }
++    }
++#endif
+ #ifdef STRATA_USE_HIP
+     // S23 (opt-in STRATA_PF_PAD=1, with STRATA_PF_GEMM=1 on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the weight
+     // dequantized into the scratch with row stride K + 64 halves, so no 4 KB-multiple stride camps on the memory
+diff --git a/engine/src/prefill/kernels.cu b/engine/src/prefill/kernels.cu
+index dce36dc..be2095f 100644
+--- a/engine/src/prefill/kernels.cu
++++ b/engine/src/prefill/kernels.cu
+@@ -6095,11 +6095,17 @@ bool gr_norm_down_silu_r16(const uint16_t* R16, const float* rs, const float* w_
+     return false;
+ #endif
+ }
++#if defined(STRATA_HIP_GFX906)
++bool downsilu803_try(const uint16_t* xn16, int64_t ldx, const uint16_t* wd, uint16_t* lo16, int64_t T, void* stream);
++#endif
+ bool gr_down_silu(const uint16_t* xn16, int64_t ldx, const uint16_t* wd, uint16_t* lo16, int64_t T, void* stream) {
+ #if defined(__HIPCC__)
+     if (strata::core::r9700_pf_fast() && strata::core::r9700_pf_sub("STRATA_R9700_Q4_PF_HC_DOWN", false)) {
+         return gr_down_silu_gfx12_launch(xn16, ldx, wd, lo16, T, stream);
+     }
++#if defined(STRATA_HIP_GFX906)
++    if (N == 2048 && HC == 4 && LR == 256 && downsilu803_try(xn16, ldx, wd, lo16, T, stream)) return true;
++#endif
+ #else
+     (void) xn16; (void) ldx; (void) wd; (void) lo16; (void) T; (void) stream;
+ #endif
+@@ -6132,6 +6138,9 @@ bool gr_upmix_swz(int on) {
+     g_uc_swz = on;
+     return cudaGetDevice(&dev) == cudaSuccess && uc_swz_on(dev);
+ }
++#if defined(STRATA_HIP_GFX906)
++bool upmix803_try(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
++#endif
+ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
+               float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream, bool r16) {
+ #if defined(__HIPCC__)
+@@ -6177,6 +6186,9 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const
+         check("gr_upmix_gfx12");
+         return true;
+     }
++#if defined(STRATA_HIP_GFX906)
++    if (!r16 && LR == 256 && N == 2048 && HC == 4 && upmix803_try(lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T, stream)) return true;
++#endif
+     return false;
+ #else
+     if (T <= 0 || (((uintptr_t) lo16 | (uintptr_t) w_up | (uintptr_t) R | (uintptr_t) rs | (uintptr_t) w_norm | (uintptr_t) mixed | (uintptr_t) mixed16 | (uintptr_t) mixed_h) & 15u) != 0) return false;
+@@ -7108,6 +7120,9 @@ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, i
+ }
+ // The recurrence dispatch, shared by the two entry points below so the state-only form cannot drift from the full
+ // one.  `with_out` false runs exactly the same kernels minus the output normalization (the CUDA-only KVA path).
++#if defined(STRATA_HIP_GFX906)
++bool gdnrec803_run(float* state, const float* h, const float* gate, const float* beta, float* y, int64_t T, void* stream);
++#endif
+ static void gdn_recurrence_impl(int variant, float* state, const float* h, const float* gate, const float* beta,
+                                 const float* z, const float* gamma, float eps, float* y, uint16_t* y16, int64_t T,
+                                 void* stream, int64_t ld16, bool with_out) {
+@@ -7150,7 +7165,11 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
+     if (variant == 1) {
+         if (T > 0) {
+             static const int pp = [] { const char* v = std::getenv("STRATA_GDN_PP"); return v ? std::atoi(v) : 0; }();
+-            if (pp == 2)
++#if defined(STRATA_HIP_GFX906)
++            if (pp == 3 && S == 128 && HK == 16 && HV == 32 && C == 8192 && gdnrec803_run(state, h, gate, beta, y, T, stream)) {
++            } else
++#endif
++            if (pp == 2 || pp == 3)
+                 gdn_rec_quad2c_kernel<<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+             else if (pp)
+                 gdn_rec_quad_pp_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
+index dbb350a..8911b8d 100644
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -393,6 +393,9 @@ bool ple_copy_stream_on() {
+     return on;
+ }
+ }  // namespace
++#if defined(STRATA_HIP_GFX906)
++namespace strata::prefill { bool scores803_try(const float* pooled, const float* dead, const float* q, const int32_t* steps, int64_t nq, int64_t cap, int64_t reach, float* scores, void* stream); }
++#endif
+ namespace strata::prefill {
+ namespace {
+ 
+@@ -1399,7 +1402,14 @@ inline bool hcd_exact() {
+     static const bool v = [] { const char* e = std::getenv("STRATA_HCD_EXACT"); return e && e[0] == '1'; }();
+     return v;
+ }
+-inline bool hc_pad() { return pf_hcdown() || hcd_exact(); }
++#if defined(STRATA_HIP_GFX906)
++#define SCORES803(pooled, q, out, stream) ::strata::prefill::scores803_try(pooled, st.idx_dead, q, steps0, nb, m.max_blocks, active, out, stream)
++inline bool gfx803_hcpad() { static const bool v = [] { const char* e = std::getenv("STRATA_GFX803_HCPAD"); return e && e[0] == '1'; }(); return v; }
++#else
++#define SCORES803(...) false
++inline bool gfx803_hcpad() { return false; }
++#endif
++inline bool hc_pad() { return pf_hcdown() || hcd_exact() || gfx803_hcpad(); }
+ // STRATA_QSA_FUSE_NR (default on, =0 runs rms_rows + rope [+ split_q] as separate kernels): the QSA layer's K, query and
+ // indexer-query norm + rotary in one pass each (strata::prefill::rms_rope_rows; the same bits as the chain it replaces).
+ // STRATA_QSA_FUSE_GATE (default on, =0 keeps the separate gate_attn pass): the attention output gate sigmoid(gate) * O in the
+@@ -7810,7 +7820,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                             if (lsa_done) lsa_pooled_ready = true;
+                         }
+ #endif
+-                            if (!lsa_done && !tp_call && (old_sel || !strata::kernels::qsa_block_scores_tc(sel_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
++                            if (!lsa_done && !tp_call && !SCORES803(sel_pooled, m.q_idx + t0 * kIdxQW, scores, m.cs) && (old_sel || !strata::kernels::qsa_block_scores_tc(sel_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
+                                                                                  steps0, nb, score_stride, s, scores,
+                                                                                  qsa_sel_cs, active)))
+                                 strata::kernels::qsa_block_scores(m.selector_op, sel_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW, steps0, nb,
+@@ -10974,7 +10984,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                         }
+                     }
+ #endif
+-#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                     if (r16_live) {
+                         const bool want_xnfp8 = xn_fp8_fits && win != nullptr && ldx == D && !m.xn16_lo && !xf16 &&
+                                                 pf_fuse_inject_mode() == 1;
+@@ -12731,7 +12741,7 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
+                                              strata::kernels::qsa_block_scores_two_pass(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
+                                                                                         steps0, nb, m.sel_batch, m.max_blocks, s,
+                                                                                         m.sel_scores, m.attn, tp_bytes, cs, active, m.selector_op);
+-                        if (!tp_call && (old_sel || !strata::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
++                        if (!tp_call && !SCORES803(st.idx_pooled, m.q_idx + t0 * kIdxQW, m.sel_scores, cs) && (old_sel || !strata::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
+                                                                                          steps0, nb, m.max_blocks, s, m.sel_scores, cs, active)))
+                             strata::kernels::qsa_block_scores(m.selector_op, st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW, steps0, nb,
+                                                               m.max_blocks, s, m.sel_scores, cs, active);
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index 87b184e..ddd953f 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -2062,7 +2062,7 @@ void usage() {
+                  "  --deterministic      (or STRATA_DETERMINISTIC=1; off by default) the same prompt and settings give the\n"
+                  "                       same answer on every run: every missed expert is computed on the GPU (--pcie-frac 1\n"
+                  "                       when you give none) and the prompt does not use CPU experts\n"
+-                 "                       (STRATA_PREFILL_CPU_SHARE=0). Decode about 3% slower with the model mostly cached\n"
++                 "                       (STRATA_PREFILL_CPU_SHARE=0). Decode about 3%% slower with the model mostly cached\n"
+                  "  --gpu-stages         R0.9: capture the layer as three graphs (mixer / ffn+router / post)\n"
+                  "                       and time them from OUTSIDE the capture.  The per-stage table on the\n"
+                  "                       real graph that --stage-timing cannot give.  Prints and exits.\n"
+@@ -6191,6 +6191,15 @@ int main(int argc, char** argv) {
+                                      "STRATA_GR_RDNA)\n", p.gcnArchName);
+         }
+     }
++#elif defined(STRATA_HIP_GFX906)
++    {   // gfx803 (Polaris) page-locks well past ttm.pages_limit, and a part-registered expert complement crashes its prompt path: no cap
++        // (expert_source.cpp).  The RDNA2 preset above is not taken here: measured on an RX 580 through the server, it was no faster.
++        cudaDeviceProp p{};
++        if (cudaGetDeviceProperties(&p, primary_device) == cudaSuccess && std::strncmp(p.gcnArchName, "gfx803", 6) == 0) {
++            setenv("STRATA_TTM_PIN_CAP", "0", 0);
++            strata::core::arena_cache_drop_flag().store(true, std::memory_order_relaxed);   // STRATA_NO_ARENA_CACHE_DROP=1 turns it off
++        }
++    }
+ #endif
+     // parking with --layer-split saves every stage (SavedConversation::stage_images)
+     // Layer split (multi-GPU): the later stages run layers [K_i, K_i+1) on their own GPUs (--split-device, default
+@@ -17495,7 +17504,7 @@ int main(int argc, char** argv) {
+         strata::core::AdaptAsyncAuto aa;
+         aa.flag = o.adapt_async_given;
+         aa.env = strata::core::adapt_async_env();
+-#if !defined(STRATA_USE_HIP)
++#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)   // the Polaris build is HIP too: no automatic trial of the asynchronous tier (issue 7)
+         aa.cuda = true;
+ #endif
+         aa.serve = o.serve;

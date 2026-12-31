@@ -1,0 +1,10 @@
+# v0.7.0 and v0.7.1 release packages, RX 580 8 GB, i5-6600, 32 GB RAM, Linux 7.0, PCIe 8.0 GT/s x16
+# Prefill: tok/s of five prompts of about 8,000 tokens. Decode: tok/s of four 600-token tasks.
+GSQ-RCO Q4_K_S  v0.7.0 start 1: prefill 342.2 / 343.5 / 341.7 / 343.2 / 341.8 | code 42.7 prose 28.9 json 44.3 html 39.7 all 37.8
+GSQ-RCO Q4_K_S  v0.7.0 start 2: prefill 343.3 / 345.0 / 344.0 / 344.7 / 342.9 | code 43.7 prose 30.7 json 39.3 html 40.1 all 37.8
+GSQ-RCO Q4_K_S  v0.7.1 start 1: prefill 498.4 / 500.2 / 498.3 / 501.8 / 503.3 | code 47.8 prose 30.5 json 49.5 html 38.9 all 40.2
+GSQ-RCO Q4_K_S  v0.7.1 start 2: prefill 472.7 / 501.7 / 499.0 / 498.8 / 504.2 | code 47.6 prose 31.7 json 49.1 html 44.2 all 41.9
+GSQ-RCO IQ3_S   v0.7.0 start 1: prefill 449.9 / 451.0 / 451.0 / 451.4 / 450.9 | code 38.9 prose 29.4 json 42.5 html 38.3 all 36.6
+GSQ-RCO IQ3_S   v0.7.0 start 2: prefill 441.4 / 451.2 / 452.6 / 451.6 / 453.0 | code 40.0 prose 31.2 json 41.2 html 39.5 all 37.5
+GSQ-RCO IQ3_S   v0.7.1 start 1: prefill 528.3 / 532.3 / 528.7 / 529.0 / 530.7 | code 48.0 prose 36.4 json 51.4 html 48.8 all 45.3
+GSQ-RCO IQ3_S   v0.7.1 start 2: prefill 525.4 / 531.2 / 528.0 / 528.0 / 527.7 | code 48.1 prose 37.7 json 53.0 html 48.8 all 46.1

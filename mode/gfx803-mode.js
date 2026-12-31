@@ -49,7 +49,7 @@
   async function choose(mode) {
     if (mode === state.mode) return;
     try {
-      const r = await fetch('/api/gfx803/mode', { method: 'POST', headers: { 'content-type': 'application/json', 'x-strata-token': token() }, body: JSON.stringify({ mode }) });
+      const r = await fetch('/api/gfx803/mode', { method: 'POST', headers: { 'content-type': 'application/json', 'x-strata-client': 'ui', 'x-strata-token': token() }, body: JSON.stringify({ mode }) });
       if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error ?? 'refused');
       state = await r.json(); draw();
       note.textContent = `${MODES[state.mode][0]} saved. Load the model again to use it.`;

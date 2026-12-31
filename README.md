@@ -1,22 +1,63 @@
 # strata-gfx803: Multi-Model Strata + Official Web UI on AMD Polaris (RX 470 / 480 / 570 / 580 / 590)
 
-Run [Strata](https://github.com/Niko1221/Strata), the hot-expert MoE inference engine **and its official web UI (now `0.2.45`)**, on an **AMD Radeon RX 580 8 GB**:
+Run [Strata](https://github.com/Niko1221/Strata), the hot-expert MoE inference engine **and its official web UI (now `0.2.47`)**, on an **AMD Radeon RX 580 8 GB**:
 a card that Ubuntu's ROCm 7.1 refuses and that Strata does not list. Live-verified with **Qwen 4 35B-A3B**,
 **Inkling 2 Mini**, and **Qwen 3.8 Flash-Next** (community verified by `@lazyprogrammerio`), plus an experimental `gfx803` binary for **Qwen 3.6 35B-A3B**.
 
-**New in `v0.7.0`: Strata `v0.2.45`, 8K prefill up to `427 tok/s` median (+43% vs `v0.6.0`), decode `32.1 tok/s` avg / `34.0 tok/s` peak (+7% on equal default settings, `GSQ-RCO IQ3_S` with `98.4%` BF16 recovery), `Q4_0 DFlash2` unlocked, and Linux `7.0` GPU hangs fixed out of the box.** [Numbers below](#what-is-new-in-v070-strata-v0245-427-toks-prefill-321-toks-decode-and-dflash2).
+**New in `v0.7.1`: 4-bit and 3-bit models both faster than `v0.7.0` on the same PC: prefill 500 to 528 tok/s (+17 to 46%), decode 41 to 46 tok/s (+9 to 23%).** [Numbers below](#what-is-new-in-v071).
 
-Everything here was measured on one machine: Intel Core i5-6600 (4 cores), 16 GB DDR4-2133 (15.06 GiB usable RAM),
+Everything here was measured on one machine: Intel Core i5-6600 (4 cores), DDR4-2133 (32 GB since `v0.7.1`, 16 GB before),
 Sapphire Nitro+ RX 580 8 GB (GDDR5, PCIe 3.0 x16), Ubuntu 26.04. Write-up:
 [Strata on RX 580](https://vramcalculator.com/strata-on-rx-580/) and
 [Qwen 4 35B on RX 580](https://vramcalculator.com/qwen-4-35b-rx-580-8gb/).
 
-Benchmark summaries and sanitized logs: `results/0245-native/` (v0.7.0), `results/0242-native/` (v0.6.0), `results/0237-native/` (v0.5.0 Strata 0.2.37 + UI),
+Benchmark summaries and sanitized logs: `results/0247-native/` (v0.7.1), `results/0245-native/` (v0.7.0), `results/0242-native/` (v0.6.0), `results/0237-native/` (v0.5.0 Strata 0.2.37 + UI),
 `results/0236-ui/` (v0.4.0 official web UI), `results/0235-native/` (v0.2.35 multi-model),
 `results/0232-native/` (v0.2.32 native + `#8332` `HostGraphLaunch`),
 `results/0230-native/` (v0.2.30 native), `results/gsq-rco-iq3s/` (v0.2.29) and `results/v2-bench/` (v0.2.28). Sample counts (medians of 3+, 2-run pairs, or single runs) are noted per table.
 
-## What is new in `v0.7.0`: Strata `v0.2.45`, 427 tok/s prefill, 32.1 tok/s decode, and DFlash2
+## What is new in `v0.7.1`
+
+| Qwen 4 35B on an RX 580 8 GB | Prefill `v0.7.0` | Prefill `v0.7.1` | | Decode `v0.7.0` | Decode `v0.7.1` | |
+|---|---:|---:|---:|---:|---:|---:|
+| **GSQ-RCO Q4_K_S** | 343 | **500** | **+46%** | 37.8 | **41.0** | **+9%** |
+| **GSQ-RCO IQ3_S** | 451 | **528** | **+17%** | 37.0 | **45.7** | **+23%** |
+
+Tokens per second. Both versions ran on the same PC (RX 580 8 GB, i5-6600, now 32 GB DDR4-2133), through their own launchers, with 98K context and MTP drafting. Prefill: median of 10 prompts of about 8,000 tokens. Decode: four writing tasks of 600 tokens (code, prose, JSON, web page), average of two starts.
+
+The wait before an 8,000-token prompt starts answering: 23.3 to 16.0 s (Q4_K_S), 17.7 to 15.1 s (IQ3_S).
+
+**Answers checked:** 48 of 48 test questions right on Q4_K_S, on IQ3_S and on IQ3_S with DFlash2, with no card fault. These are 24 short questions and 24 lookups in 6,000-token prompts.
+
+- **4-bit models read prompts much faster.** In `v0.7.0` the fast prompt expert kernels covered IQ3_S only. New ones of our own cover Q4_K, Q5_K, Q6_K, IQ4_XS and IQ3_XXS, the formats that files like UD-IQ4_XS and Q4_K_S mostly use.
+- **Decode kernels that now really run.** In `v0.7.0` one of the decode kernels was skipped, because it refused the format the engine sends. It is fixed and shorter now.
+- **New kernels by [@Max-Korinek](https://github.com/Max-Korinek)** ([#5](https://github.com/vramcalculator/strata-gfx803/issues/5)): Q4_K and Q5_K matrices while writing (`kq803`), and 8 x 8 prompt matrix kernels (`prod803` and a new part of `upmix803`). The prompt kernels help every model file, and most of the IQ3_S prompt gain comes from them.
+- **Better draft length choice**, two settings measured by [@kaimrdzt](https://github.com/kaimrdzt) ([#8](https://github.com/vramcalculator/strata-gfx803/issues/8)). On our card they gave 40.3 against 36.9 tok/s.
+- **Strata `v0.2.47`** (engine `0.1.99`) and its official interface.
+- **The automatic asynchronous swap trial is off.** Strata means it for NVIDIA cards, and our `v0.7.0` build ran it by mistake.
+
+Good to know:
+
+- **DFlash2 works on one card only.** With `--layer-split auto` on two cards it crashed for a user, so the launcher now stops with a clear message there. Use MTP on two cards.
+- **Two cards with MTP:** the new `kq803` kernels load once for each card. We have one card, so this version is not tested on two yet.
+- **MTP is still the drafter to use on this card.** On our PC DFlash2 wrote at 39.1 and 40.3 tok/s with this version.
+
+Numbers and method: [results/0247-native/SUMMARY.md](results/0247-native/SUMMARY.md).
+
+### Start with the interface (`v0.7.1`)
+
+```sh
+curl -LO https://github.com/vramcalculator/strata-gfx803/releases/download/v0.7.1/strata-v0.2.47-gfx803-linux-x86_64.tar.gz
+tar -xzf strata-v0.2.47-gfx803-linux-x86_64.tar.gz
+cd strata-v0.2.47-gfx803
+./start-strata-ui.sh
+```
+
+The interface opens at `http://127.0.0.1:8791/`. The Performance / Normal toggle is at the top of the page (Normal disables all Polaris kernels and reverts to stock Strata `0.2.47`). Load the model again after changing it.
+
+To use it from another device on your network: `STRATA_BIND=0.0.0.0 STRATA_NO_BROWSER=1 ./start-strata-ui.sh`, then open `http://<pc-ip>:8791/`.
+
+### Previous release: `v0.7.0`, Strata `v0.2.45`, 427 tok/s prefill, 32.1 tok/s decode, and DFlash2
 
 Rebased onto **Strata `v0.2.45`** (`engine 0.1.97`), integrating Polaris prefill and decode kernels ported from [`@Max-Korinek`'s work in `#5`](https://github.com/vramcalculator/strata-gfx803/issues/5) (`gemm803`, `dense803`, `gdnrec803`, `upmix803`, `scores803`, `up803`, `exp803`, `hc803`, `mmvq803`), verified upstream Strata GPU fusions, Polaris `Q4_0 DFlash2` support, and the Linux `7.0.x` KFD hang fix from [`#6`](https://github.com/vramcalculator/strata-gfx803/issues/6) (thanks to `@John-Dekka` and `@dperez-mulet`).
 
@@ -34,7 +75,7 @@ All headline numbers below use **`GSQ-RCO IQ3_S`** (3.50 bpw, which retains **`9
 
 Additional notes on `v0.7.0` measurements:
 - **End-to-end 6K HTTP TTFT (8-prompt mean, `v0.7.0` Performance vs Normal):** `13.87 s` in `Performance` mode against `27.80 s` in `Normal` mode (stock Strata `0.2.45`, **2.00x faster**).
-- **DFlash2 vs MTP on 4-core CPUs:** `Q4_0 DFlash2` (`W=4`) works out of the box and passes `48 / 48` quality, but on a 4-core i5-6600 it measured `28.8 to 31.9 tok/s`, slightly slower on average than MTP (`32.1 tok/s`). Users with more CPU cores benefit more from DFlash2.
+- **DFlash2 vs MTP on 4-core CPUs:** `Q4_0 DFlash2` (`W=4`) works out of the box and passes `48 / 48` quality, but on a 4-core i5-6600 it measured `28.8 to 31.9 tok/s`, slightly slower on average than MTP (`32.1 tok/s`).
 - **Note on `--pcie-frac 0.50`:** the default launchers leave `--pcie-frac` on Strata's automatic setting. Passing `--pcie-frac 0.50` manually with MTP adds ~1 to 2% on this RX 580 + i5-6600 setup.
 - **Note on 16 GB RAM prefill variance:** under memory pressure right after another run or large file copy on 16 GB RAM, rocBLAS warmup can occasionally stall (`~1 s` vs `25 ms`), dipping an 8K prefill run to `276 to 351 tok/s`; in clean consecutive runs it stays steady at `427 to 436 tok/s`.
 
@@ -45,19 +86,6 @@ Also fixed in `v0.7.0`:
 - **Windows port note:** for Windows 10 + 32 GB RAM users, see [`@Max-Korinek`'s standalone Windows build instructions and ZIP in `#5`](https://github.com/vramcalculator/strata-gfx803/issues/5).
 
 Numbers and method: [results/0245-native/SUMMARY.md](results/0245-native/SUMMARY.md).
-
-### Start with the interface (`v0.7.0`)
-
-```sh
-curl -LO https://github.com/vramcalculator/strata-gfx803/releases/download/v0.7.0/strata-v0.2.45-gfx803-linux-x86_64.tar.gz
-tar -xzf strata-v0.2.45-gfx803-linux-x86_64.tar.gz
-cd strata-v0.2.45-gfx803
-./start-strata-ui.sh
-```
-
-The interface opens at `http://127.0.0.1:8791/`. The Performance / Normal toggle is at the top of the page (Normal disables all Polaris kernels and reverts to stock Strata `0.2.45`). Load the model again after changing it.
-
-To use it from another device on your network: `STRATA_BIND=0.0.0.0 STRATA_NO_BROWSER=1 ./start-strata-ui.sh`, then open `http://<pc-ip>:8791/`.
 
 ### Previous release: `v0.6.0` (Strata `v0.2.42`, prefill 32 to 50% faster)
 
@@ -137,6 +165,11 @@ rm ../speed-mode          # back to performance
 | `STRATA_GFX803_ATTN` | one-pass prompt attention (needs `--kv int8`) |
 | `STRATA_GFX803_HC` | gfx803 decode hyper-connection kernels (`hc803`, by `@Max-Korinek`) |
 | `STRATA_GFX803_MMVQ` | IQ4_XS 5-column 3+2 decode split (`mmvq803`, by `@Max-Korinek`) |
+| `STRATA_GFX803_EXPERT_KQ` | prompt expert kernels for Q4_K, Q5_K, Q6_K, IQ4_XS and IQ3_XXS (ours); `STRATA_GFX803_EXPERT=0` turns them off too |
+| `STRATA_GFX803_EXPERT_XXS` | only the IQ3_XXS part of the kernels above |
+| `STRATA_GFX803_KQ` | Q4_K and Q5_K matrices while writing (`kq803`, by `@Max-Korinek`) |
+| `STRATA_GFX803_PROD8`, `STRATA_GFX803_PROD32`, `STRATA_GFX803_UPMIX88` | 8 x 8 prompt matrix kernels (by `@Max-Korinek`) |
+| `STRATA_SPEC_FIXED`, `STRATA_SPEC_COST` | draft length by cost; use both or neither (measured by `@kaimrdzt`, `#8`) |
 | `STRATA_HC_Q8` | 8-bit storage for hyper-connection weights; can change wording slightly |
 | `GPU_PINNED_MIN_XFER_SIZE` | default `4096` (both modes) to prevent Linux `7.0+` KFD userptr GPU hangs (`#6`) |
 
@@ -253,9 +286,9 @@ The download includes the interface, the engines, ROCm, Python and the preparati
 
 ```sh
 # 1. Download and unpack, then work inside the runtime folder
-curl -LO https://github.com/vramcalculator/strata-gfx803/releases/download/v0.7.0/strata-v0.2.45-gfx803-linux-x86_64.tar.gz
-tar -xzf strata-v0.2.45-gfx803-linux-x86_64.tar.gz
-cd strata-v0.2.45-gfx803/runtime
+curl -LO https://github.com/vramcalculator/strata-gfx803/releases/download/v0.7.1/strata-v0.2.47-gfx803-linux-x86_64.tar.gz
+tar -xzf strata-v0.2.47-gfx803-linux-x86_64.tar.gz
+cd strata-v0.2.47-gfx803/runtime
 ./run-strata.sh --version
 
 # 2. Download the model (16.6 GB) and its word table (21.8 GB)
@@ -487,7 +520,7 @@ They do not rule out better kernels: see the 285 tok/s card owner run above.
 
 ```sh
 scripts/01-build-rocm-gfx803.sh                          # Docker image with the gfx803 runtime + rocBLAS (hours)
-MODELS=/path/to/models scripts/02-build-strata.sh        # Strata v0.2.45 + the gfx803 patches, built for gfx803 in that image
+MODELS=/path/to/models scripts/02-build-strata.sh        # Strata v0.2.47 + the gfx803 patches, built for gfx803 in that image
 # paths below are as seen inside the container: $MODELS is mounted at /models (read-only)
 scripts/03-prepare-model.sh UD-Q2_K_XL /models/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf
 
@@ -517,6 +550,8 @@ context. Configs, stability rules (free VRAM floor and watchdog), commands and m
 - [Strata](https://github.com/Niko1221/Strata) by Niko1221 and contributors (MIT).
 - gfx803 ROCm runtime and rocBLAS patches: [Schaka/rocm-gfx803](https://github.com/Schaka/rocm-gfx803).
 - One-pass prompt attention kernel, PCIe link diagnosis (`v0.6.0`, [issue #2](https://github.com/vramcalculator/strata-gfx803/issues/2), MIT), and nine additional Polaris prefill and decode kernels (`gemm803`, `dense803`, `gdnrec803`, `upmix803`, `scores803`, `up803`, `exp803`, `hc803`, `mmvq803`) plus Polaris `Q4_0 DFlash2` validation (`v0.7.0`, [issue #5](https://github.com/vramcalculator/strata-gfx803/issues/5)): [Max-Korinek](https://github.com/Max-Korinek).
+- New writing and prompt kernels (`kq803`, `prod803`, 8 x 8 `upmix803`), `v0.7.1`, on top of the nine from `v0.7.0`: [@Max-Korinek](https://github.com/Max-Korinek) ([#5](https://github.com/vramcalculator/strata-gfx803/issues/5)).
+- Draft length settings (`v0.7.1`) and the measurements behind them: [@kaimrdzt](https://github.com/kaimrdzt) ([#8](https://github.com/vramcalculator/strata-gfx803/issues/8)).
 - Linux `7.0.x` KFD userptr eviction hang diagnosis and `GPU_PINNED_MIN_XFER_SIZE=4096` fix (`v0.7.0`, [issue #6](https://github.com/vramcalculator/strata-gfx803/issues/6)): [@John-Dekka](https://github.com/John-Dekka) and [@dperez-mulet](https://github.com/dperez-mulet).
 - Base of the 16-bit matrix kernels and the gfx8 SDMA patch (`v0.6.0`): [spy1134/rocm-gfx803](https://github.com/spy1134/rocm-gfx803) (MIT).
 - OpenAI server `usage()` fix, initial `docs/SERVE.md`, and independent RX 580 `v0.2.29` confirmation (`UD-IQ4_XS` + MTP at `31.5` engine / `26.9` wall tok/s): [@alexinthesky](https://github.com/alexinthesky) (PR #1).
@@ -532,6 +567,6 @@ context. Configs, stability rules (free VRAM floor and watchdog), commands and m
 - Results and documentation (`results/`, `docs/`, this README's text): CC BY 4.0, see `LICENSE-CC-BY-4.0.md`. Credit
   "VRAMCalculator.com" with a link to https://vramcalculator.com/.
 - The patch (`patches/`) modifies Strata and stays under Strata's license.
-- `patches/strata-v0.2.42-gfx803-kernels.patch` and `patches/strata-v0.2.45-gfx803-kernels.patch` also contain code by Max-Korinek and MIT code by spy1134; see `patches/THIRD-PARTY-LICENSES.txt`.
+- `patches/strata-v0.2.42-gfx803-kernels.patch`, `patches/strata-v0.2.45-gfx803-kernels.patch`, `patches/strata-v0.2.47-gfx803-kernels.patch` and `patches/kq803.cl` also contain code by Max-Korinek and MIT code by spy1134; see `patches/THIRD-PARTY-LICENSES.txt`.
 
 Copyright (c) 2026 VRAMCalculator.com. See `NOTICE`.

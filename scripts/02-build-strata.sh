@@ -1,10 +1,10 @@
 #!/bin/sh
-# Strata v0.2.37 (or STRATA_TAG=v0.2.35 / v0.2.32 / v0.2.30) + the multi-model gfx803 patch, built inside the rocBLAS image from step 1.
-# Optional env: STRATA_TAG (default v0.2.37), WORK (default $PWD/work), MODELS (default $WORK/models),
+# Strata v0.2.47 + the gfx803 patches for that version (patches/strata-v0.2.47-*), built inside the rocBLAS image from step 1.
+# Optional env: STRATA_TAG (default v0.2.47), WORK (default $PWD/work), MODELS (default $WORK/models),
 # IMAGE, CONTAINER (default strata803), DOCKER (default docker), JOBS (default 3).
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-STRATA_TAG=${STRATA_TAG:-v0.2.45}
+STRATA_TAG=${STRATA_TAG:-v0.2.47}
 DOCKER=${DOCKER:-docker}
 CONTAINER=${CONTAINER:-strata803}
 JOBS=${JOBS:-3}
@@ -25,7 +25,8 @@ case "$STRATA_TAG" in
   v0.2.35|v0.2.36) PATCH="$REPO/patches/strata-v0.2.35-gfx803.patch"; KPATCH="" ;;
   v0.2.37) PATCH="$REPO/patches/strata-v0.2.37-gfx803.patch"; KPATCH="" ;;
   v0.2.42) PATCH="$REPO/patches/strata-v0.2.42-gfx803.patch"; KPATCH="$REPO/patches/strata-v0.2.42-gfx803-kernels.patch" ;;
-  *) PATCH="$REPO/patches/strata-v0.2.45-gfx803.patch"; KPATCH="$REPO/patches/strata-v0.2.45-gfx803-kernels.patch" ;;
+  v0.2.45|v0.2.46) PATCH="$REPO/patches/strata-v0.2.45-gfx803.patch"; KPATCH="$REPO/patches/strata-v0.2.45-gfx803-kernels.patch" ;;
+  *) PATCH="$REPO/patches/strata-v0.2.47-gfx803.patch"; KPATCH="$REPO/patches/strata-v0.2.47-gfx803-kernels.patch" ;;
 esac
 # Apply the gfx803 compatibility patch (and Polaris kernels patch on v0.2.42+).
 for P in "$PATCH" "$KPATCH"; do
@@ -39,6 +40,8 @@ for P in "$PATCH" "$KPATCH"; do
     exit 1
   fi
 done
+
+cp "$REPO/patches/kq803.cl" "$WORK/kq803.cl"
 
 V=$(getent group video | cut -d: -f3)
 R=$(getent group render | cut -d: -f3)
@@ -56,4 +59,9 @@ $DOCKER exec "$CONTAINER" sh -eu -c '
     -DSTRATA_GEOMETRY=q4_lite -DSTRATA_BUILD_INKLING=OFF -DSTRATA_BUILD_INKLING2=OFF \
     -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++
   ninja -C build-803-q4 -j "$1" strata
+  # Q4_K / Q5_K writing kernels by Max-Korinek: keep kq803.co beside run-strata.sh
+  if [ -f /w/kq803.cl ]; then
+    /opt/rocm/llvm/bin/clang -x cl -cl-std=CL2.0 -target amdgcn-amd-amdhsa -mcpu=gfx803 -O3 -mcode-object-version=5 \
+      -Xclang -finclude-default-header /w/kq803.cl -o /w/strata/build-803-q4/kq803.co
+  fi
 ' _ "$JOBS"

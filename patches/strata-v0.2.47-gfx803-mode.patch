@@ -1,0 +1,32 @@
+--- a/app/host/dist/index.html
++++ b/app/host/dist/index.html
+@@ -51,5 +51,6 @@
+       setTimeout(() => { if (retry.isConnected) retry.hidden = false; }, 5000);
+     </script>
+   <link rel="stylesheet" crossorigin href="/assets/index-CkCB4z35.css">
++    <script defer src="/gfx803-mode.js"></script>
+   </body>
+ </html>
+--- a/app/host/server/index.mjs
++++ b/app/host/server/index.mjs
+@@ -105,6 +105,7 @@
+ import { nativeUnloadPlan, sameInstances, instancesChanged } from './storage-check.mjs';
+ import { installBundledEngine, cleanupAfterInstall } from './bundled-engine.mjs';
+ import { systemLocale } from './region.mjs';
++import { readMode as gfx803Mode, writeMode as setGfx803Mode } from './gfx803-mode.mjs';
+ import { createShellNotifier, DEFAULT_PORT, parsePortNotice, readShellPrefs, writeShellPrefs } from './shell-prefs.mjs';
+ import { findControl, createControl, componentsDirectory } from './control-runtime.mjs';
+ import { createEngineLibrary } from './engine-library.mjs';
+@@ -2127,6 +2128,12 @@
+   // Only the shell holds this secret.
+   const fromShell = () => SHELL_SECRET.length >= 32 && sameSecret(req.headers['x-strata-shutdown'], SHELL_SECRET);
+   // "Quit Strata" shows in browser mode only.
++  // strata-gfx803: the Performance / Normal choice for RX 400 / RX 500 cards
++  if (is('GET', '/api/gfx803/mode')) return send(gfx803Mode());
++  if (is('POST', '/api/gfx803/mode')) {
++    if (!req.headers['x-strata-client']) return error(res, 403, 'Not allowed.');
++    try { return send(setGfx803Mode((await readBody(req))?.mode)); } catch (e) { return error(res, 400, e.message); }
++  }
+   if (is('GET', '/api/app/mode')) return send(appUi.state());
+   if (is('POST', '/api/app/quit')) {
+     // A page of another site cannot send this header without asking the host first.
