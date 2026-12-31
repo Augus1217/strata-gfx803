@@ -68,7 +68,7 @@ Settings without new code: `STRATA_SPEC_FIXED=1` with `STRATA_SPEC_COST=1`, 36.9
 ## Known limits
 
 - DFlash2 with `--layer-split auto` crashed on two cards for one user, so the launcher refuses it there. It works on one card, where MTP is a little faster.
-- v0.7.1 is not tested on two cards. The OpenCL kernels (`kq803`) are loaded once for each card.
+- Two cards with MTP work in v0.7.1, tested by one card owner with their own build. The OpenCL kernels (`kq803`) are loaded once for each card.
 - One RX 590 owner reported GPU hangs on v0.7.0 (issue 7). I could not reproduce them, and the cause is not known.
 - `--kv q4_0` skips `attn803`, so long prompts are slower than with `int8`.
 - Models that need wave32 kernels do not run: Mistral 5 Nano, Hy4 Flash, Ling 3.2 Air, Glimmer.

@@ -39,7 +39,7 @@ The wait before an 8,000-token prompt starts answering: 23.3 to 16.0 s (Q4_K_S),
 Good to know:
 
 - **DFlash2 works on one card only.** With `--layer-split auto` on two cards it crashed for a user, so the launcher now stops with a clear message there. Use MTP on two cards.
-- **Two cards with MTP:** the new `kq803` kernels load once for each card. We have one card, so this version is not tested on two yet.
+- **Two cards work with MTP.** [@stakushiro](https://x.com/stakushiro) ran `v0.7.1` on two RX 580, with their own build, under difficult conditions: an old server with two CPUs, no AVX2, and one card with a mining BIOS. Two cards with their official BIOS in a modern PC should be easier. The second card adds memory for experts and long context, so don't expect double the speed.
 - **MTP is still the drafter to use on this card.** On our PC DFlash2 wrote at 39.1 and 40.3 tok/s with this version.
 
 Numbers and method: [results/0247-native/SUMMARY.md](results/0247-native/SUMMARY.md).
@@ -199,7 +199,7 @@ sudo ./pcie-link-lock.sh on      # hold full speed until a restart
 sudo ./pcie-link-lock.sh off     # back to automatic
 ```
 
-If `status` shows 2.5 GT/s while a model is answering, prompts and replies are slower than they should be.
+If `status` shows 2.5 GT/s while a model is answering, prompts and replies are slower than they should be. If the lock does not help, restart the PC and check again.
 
 ## What is new in `v0.5.0`: Strata `v0.2.37` (`strata 0.1.89` + Control `0.1.89` + Official Web UI)
 
