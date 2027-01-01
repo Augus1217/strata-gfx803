@@ -4,6 +4,8 @@
 - **PC:** Intel Core i5-6600 (4 cores), 32 GB DDR4-2133, Ubuntu 26.04, Linux 7.0
 - **Memory changed:** the `v0.7.0` numbers in `results/0245-native/` were measured with 16 GB. Here both versions ran with 32 GB, so they compare directly.
 - **Settings, both versions:** the release package's own launcher and server, `--resident-experts --kv int8 --prefill 4096 --max-context 98304 --kv-resident 16384 --vram-reserve-mib 576 --spec 4 --spec-min-p 0.5`, MTP drafting
+- **Correction, prompt blocks:** we passed `--prefill 4096`, but the launchers of both versions change that value to `auto` on Linux with AMD cards, unless it is set in `user_args`. `auto` uses blocks of up to 8,192 tokens. Both versions ran the same way, so the comparison stands, but runs pinned to 4096 do not compare directly with these numbers. Found by [@s-abhinav](https://github.com/s-abhinav) ([#10](https://github.com/vramcalculator/strata-gfx803/issues/10)).
+- **Prompts:** [prompts.py](prompts.py) prints every prompt used here.
 
 ## Speed, `v0.7.0` against `v0.7.1`
 
