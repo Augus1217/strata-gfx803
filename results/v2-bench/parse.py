@@ -1,4 +1,4 @@
-import re, statistics as st, json, sys
+import re, statistics as st, sys
 lines = [l for l in open(sys.argv[1]) if l.startswith("RESULT")]
 q2 = ["q2_64k_code1k","q2_64k_code8k","q2_64k_prose1k","q2_64k_prose1k_nosfx","q2_64k_prose8k","q2_64k_prose8k_nosfx"]
 i3 = ["iq3_64k_code1k","iq3_64k_code8k","iq3_64k_prose1k","iq3_64k_prose1k_nosfx"]
